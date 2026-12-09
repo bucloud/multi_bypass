@@ -27,6 +27,7 @@ jobs:
           cd go_core
           go mod tidy
           go test -v ./core/...
+          go get golang.org/x/mobile/bind
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
@@ -39,13 +40,23 @@ jobs:
           flutter create --platforms=android --org com.example --project-name multi_vpn /tmp/skel
           cp -r /tmp/skel/android/gradle* /tmp/skel/android/build.gradle* /tmp/skel/android/settings.gradle* flutter_app/android/ 2>/dev/null || true
           cp /tmp/skel/android/app/build.gradle* flutter_app/android/app/
-          if [ -f flutter_app/android/app/build.gradle ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' flutter_app/android/app/build.gradle
-            echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
-          elif [ -f flutter_app/android/app/build.gradle.kts ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' flutter_app/android/app/build.gradle.kts
-            echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
+          cp -rn /tmp/skel/android/app/src/main/res flutter_app/android/app/src/main/ 2>/dev/null || true
+
+          # 确保 AndroidManifest.xml 包含 v2 embedding 标记
+          if ! grep -q "flutterEmbedding" flutter_app/android/app/src/main/AndroidManifest.xml; then
+            sed -i 's|</application>|    <meta-data android:name="flutterEmbedding" android:value="2" />\n    </application>|' flutter_app/android/app/src/main/AndroidManifest.xml
           fi
+
+          # 对齐 namespace / applicationId 与 Kotlin 包名 com.example.multivpn，并引入 vpn_core.aar
+          for f in flutter_app/android/app/build.gradle flutter_app/android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/com\.example\.multi_vpn/com.example.multivpn/g' "$f"
+              sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' "$f"
+            fi
+          done
+          [ -f flutter_app/android/app/build.gradle ] && echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
+          [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
+
           cd flutter_app
           flutter pub get
           flutter build apk --debug
