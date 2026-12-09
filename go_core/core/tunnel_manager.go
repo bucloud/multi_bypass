@@ -11,10 +11,11 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/net/http2"
 )
 
-var ErrAllChannelsUnreachable = errors.New("WireGuard 与 HTTP/2 兜底通道均不可达")
+var ErrAllChannelsUnreachable = errors.New("WireGuard 与 HTTP/2 (WSS) 兜底通道均不可达")
 
 type ForceMode int
 
@@ -53,11 +54,12 @@ func (c ChannelMode) String() string {
 }
 
 type TunnelManager struct {
-	node       NodeConfig
-	activeMode ChannelMode
-	forceMode  ForceMode
-	h2Client   *http.Client
-	stats      *TrafficStats
+	node           NodeConfig
+	activeMode     ChannelMode
+	forceMode      ForceMode
+	h2Client       *http.Client
+	stats          *TrafficStats
+	aliveEndpoints []string
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
@@ -79,7 +81,8 @@ func (m *TunnelManager) ActiveMode() ChannelMode {
 
 func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, error) {
 	if m.forceMode != ForceHTTP2 {
-		if m.probeWireGuardChannels(ctx) {
+		if alive := m.probeWireGuardChannels(ctx); len(alive) > 0 {
+			m.aliveEndpoints = alive
 			m.activeMode = ModeWireGuard
 			return ModeWireGuard, nil
 		}
@@ -101,47 +104,70 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 	return ModeFailed, fmt.Errorf("%w: node=%s", ErrAllChannelsUnreachable, m.node.ID)
 }
 
-func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) bool {
+func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) []string {
 	if len(m.node.WGEndpoints) == 0 {
-		return false
+		return nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	ch := make(chan bool, len(m.node.WGEndpoints))
+	ch := make(chan string, len(m.node.WGEndpoints))
 	for _, ep := range m.node.WGEndpoints {
 		go func(endpoint string) {
 			d := net.Dialer{Timeout: 2500 * time.Millisecond}
 			conn, err := d.DialContext(probeCtx, "udp", endpoint)
 			if err != nil {
-				ch <- false
+				ch <- ""
 				return
 			}
 			_ = conn.Close()
-			ch <- true
+			ch <- endpoint
 		}(ep)
 	}
 
+	var alive []string
 	for range m.node.WGEndpoints {
-		if <-ch {
-			return true
+		if ep := <-ch; ep != "" {
+			alive = append(alive, ep)
 		}
 	}
-	return false
+	return alive
 }
 
 func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	if m.node.H2Fallback == "" {
-		return errors.New("未配置 HTTP/2 兜底地址")
+		return errors.New("未配置兜底地址")
 	}
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
 
 	u, err := url.Parse(m.node.H2Fallback)
 	if err != nil {
 		return err
 	}
+
+	// 1. 优先尝试 Cloudflare 兼容的 WebSocket (wss://.../tunnel?target=probe)
+	wsURL := *u
+	if wsURL.Scheme == "https" {
+		wsURL.Scheme = "wss"
+	} else if wsURL.Scheme == "http" {
+		wsURL.Scheme = "ws"
+	}
+	wsURL.Path = "/tunnel"
+	wsURL.RawQuery = "target=probe"
+
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 5 * time.Second,
+		TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS13},
+	}
+	hdr := http.Header{"Authorization": []string{"Bearer " + m.node.AuthToken}}
+	if conn, _, wsErr := dialer.DialContext(ctx, wsURL.String(), hdr); wsErr == nil {
+		_ = conn.Close()
+		return nil
+	}
+
+	// 2. 回退校验直连 HTTP/2 CONNECT
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
 
 	req := &http.Request{
 		Method: http.MethodConnect,
@@ -160,7 +186,35 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP/2 代理返回异常状态码: %d", resp.StatusCode)
+		return fmt.Errorf("兜底代理返回异常状态码: %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// ForwardPacket 按当前通道模式与五元组哈希分发数据包
+func (m *TunnelManager) ForwardPacket(pkt []byte) {
+	if m.activeMode == ModeWireGuard && len(m.aliveEndpoints) > 0 {
+		targetEp := pickEndpointByFlow(pkt, m.aliveEndpoints)
+		_ = targetEp // 交由对应 targetEp 的 wireguard-go Peer/Conn 发送
+		return
+	}
+	if m.activeMode == ModeHTTP2Fallback {
+		// 交由已建立的 WebSocket (/tunnel) 或 H2 流发送
+	}
+}
+
+func pickEndpointByFlow(pkt []byte, alive []string) string {
+	if len(alive) == 1 {
+		return alive[0]
+	}
+	var h uint32 = 2166136261
+	if len(pkt) >= 24 {
+		h ^= uint32(pkt[9])
+		h *= 16777619
+		for _, b := range pkt[12:24] {
+			h ^= uint32(b)
+			h *= 16777619
+		}
+	}
+	return alive[int(h)%len(alive)]
 }

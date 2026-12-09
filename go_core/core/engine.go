@@ -82,7 +82,8 @@ func (e *Engine) handlePacket(pkt []byte) {
 	if len(pkt) < 20 || (pkt[0]>>4) != 4 {
 		return
 	}
-	// 1. 拦截并处理 DNS 改写与白名单域名分流
+
+	// 1. 拦截并处理 DNS 改写与白名单域名分流（处理完直接 return，不再往下转发）
 	if respPkt, handled := e.dns.HandleUDPPacket(pkt); handled {
 		e.writeBackToTUN(respPkt)
 		if e.stats != nil {
@@ -91,7 +92,7 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	// 2. IP/CIDR 白名单分流检查
+	// 2. IP/CIDR 白名单分流检查（命中直接 return 放行）
 	dstIP := net.IPv4(pkt[16], pkt[17], pkt[18], pkt[19])
 	if e.router.ShouldBypassIP(dstIP) {
 		if e.stats != nil {
@@ -100,10 +101,11 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	// 3. 记录上行统计并交由 WireGuard 多通道或 HTTP/2 兜底转发
+	// 3. 其余需要代理的流量：记录上行统计并交由 WireGuard 多通道 / 兜底转发
 	if e.stats != nil {
 		e.stats.AddTx(uint64(len(pkt)), e.mgr.ActiveMode())
 	}
+	e.mgr.ForwardPacket(pkt)
 }
 
 func (e *Engine) writeBackToTUN(pkt []byte) {
