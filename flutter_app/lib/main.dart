@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'services/vpn_engine.dart';
 
 void main() => runApp(const MultiVpnApp());
@@ -26,15 +27,27 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _engine = VpnEngine();
+
+  // API 与兜底 Server 配置控制器
   final _cfUrlCtrl = TextEditingController(text: 'https://nodes.example.com');
+  final _apiTokenCtrl = TextEditingController(text: 'demo-secret');
+  final _h2OverrideCtrl = TextEditingController();
+  final _h2TokenOverrideCtrl = TextEditingController();
+
+  // 手动节点配置控制器
+  final _manualWgEndpointCtrl = TextEditingController(text: '1.2.3.4:51820,1.2.3.4:51821');
+  final _manualWgPubkeyCtrl = TextEditingController();
+
+  // 白名单与 DNS 改写控制器
   final _cidrCtrl = TextEditingController(text: '10.0.0.0/8,192.168.0.0/16');
   final _domainCtrl = TextEditingController(text: 'local,lan');
   final _dnsRewriteCtrl = TextEditingController(text: 'ads.example.com=0.0.0.0');
 
+  bool _useManualNode = false;
   String _status = 'DISCONNECTED';
   String _detail = '';
   int _forceMode = 0; // 0=自动, 1=仅WG, 2=强制H2
-  List<Map<String, dynamic>> _nodes = [];
+  List> _nodes = [];
   Map<String, dynamic>? _selectedNode;
   Map<String, dynamic>? _testResult;
   Map<String, dynamic> _stats = {};
@@ -43,6 +56,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _loadSavedConfig();
     _engine.statusStream.listen((event) {
       setState(() {
         _status = event['state'] ?? 'UNKNOWN';
@@ -63,12 +77,81 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  Future<void> _loadSavedConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _cfUrlCtrl.text = prefs.getString('cf_url') ?? _cfUrlCtrl.text;
+      _apiTokenCtrl.text = prefs.getString('api_token') ?? _apiTokenCtrl.text;
+      _h2OverrideCtrl.text = prefs.getString('h2_override') ?? '';
+      _h2TokenOverrideCtrl.text = prefs.getString('h2_token_override') ?? '';
+      _manualWgEndpointCtrl.text = prefs.getString('manual_wg_ep') ?? _manualWgEndpointCtrl.text;
+      _manualWgPubkeyCtrl.text = prefs.getString('manual_wg_pub') ?? '';
+      _cidrCtrl.text = prefs.getString('cidrs') ?? _cidrCtrl.text;
+      _domainCtrl.text = prefs.getString('domains') ?? _domainCtrl.text;
+      _dnsRewriteCtrl.text = prefs.getString('dns_rewrites') ?? _dnsRewriteCtrl.text;
+      _useManualNode = prefs.getBool('use_manual') ?? false;
+    });
+  }
+
+  Future<void> _saveConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('cf_url', _cfUrlCtrl.text.trim());
+    await prefs.setString('api_token', _apiTokenCtrl.text.trim());
+    await prefs.setString('h2_override', _h2OverrideCtrl.text.trim());
+    await prefs.setString('h2_token_override', _h2TokenOverrideCtrl.text.trim());
+    await prefs.setString('manual_wg_ep', _manualWgEndpointCtrl.text.trim());
+    await prefs.setString('manual_wg_pub', _manualWgPubkeyCtrl.text.trim());
+    await prefs.setString('cidrs', _cidrCtrl.text.trim());
+    await prefs.setString('domains', _domainCtrl.text.trim());
+    await prefs.setString('dns_rewrites', _dnsRewriteCtrl.text.trim());
+    await prefs.setBool('use_manual', _useManualNode);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('配置已保存到本地')));
+    }
+  }
+
+  /// 组装最终下发给 Go 内核的节点对象（应用界面上的兜底 Server 覆写）
+  Map<String, dynamic>? _buildEffectiveNode() {
+    Map<String, dynamic> node;
+    if (_useManualNode) {
+      node = {
+        'id': 'manual-node',
+        'name': 'Manual Node',
+        'wg_endpoints': _manualWgEndpointCtrl.text
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(),
+        'wg_pubkey': _manualWgPubkeyCtrl.text.trim(),
+        'h2_fallback': '',
+        'auth_token': '',
+      };
+    } else {
+      if (_selectedNode == null) return null;
+      node = Map<String, dynamic>.from(_selectedNode!);
+    }
+
+    if (_h2OverrideCtrl.text.trim().isNotEmpty) {
+      node['h2_fallback'] = _h2OverrideCtrl.text.trim();
+    }
+    if (_h2TokenOverrideCtrl.text.trim().isNotEmpty) {
+      node['auth_token'] = _h2TokenOverrideCtrl.text.trim();
+    }
+    return node;
+  }
+
   Future<void> _loadNodes() async {
+    await _saveConfig();
     try {
-      final list = await _engine.fetchNodes(_cfUrlCtrl.text.trim(), 'demo-secret');
+      final list = await _engine.fetchNodes(_cfUrlCtrl.text.trim(), _apiTokenCtrl.text.trim());
       setState(() {
         _nodes = list;
-        if (list.isNotEmpty) _selectedNode = list.first;
+        if (list.isNotEmpty) {
+          _selectedNode = list.first;
+          if (_h2OverrideCtrl.text.isEmpty) {
+            _h2OverrideCtrl.text = list.first['h2_fallback'] ?? '';
+          }
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -78,8 +161,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _runNodeTest() async {
-    if (_selectedNode == null) return;
-    final res = await _engine.testNode(_selectedNode!);
+    final node = _buildEffectiveNode();
+    if (node == null) return;
+    final res = await _engine.testNode(node);
     setState(() => _testResult = res);
   }
 
@@ -87,9 +171,7 @@ class _HomePageState extends State<HomePage> {
     final map = <String, String>{};
     for (final item in _dnsRewriteCtrl.text.split(',')) {
       final parts = item.split('=');
-      if (parts.length == 2) {
-        map[parts[0].trim()] = parts[1].trim();
-      }
+      if (parts.length == 2) map[parts[0].trim()] = parts[1].trim();
     }
     return map;
   }
@@ -99,12 +181,14 @@ class _HomePageState extends State<HomePage> {
       await _engine.disconnect();
       return;
     }
-    if (_selectedNode == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先拉取并选择节点')));
+    await _saveConfig();
+    final node = _buildEffectiveNode();
+    if (node == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先拉取节点或开启手动配置')));
       return;
     }
     await _engine.connect(
-      node: _selectedNode!,
+      node: node,
       whitelistCidrs: _cidrCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
       whitelistDomains: _domainCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
       dnsRewrites: _parseDnsRewrites(),
@@ -123,7 +207,12 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final isConnected = _status.startsWith('CONNECTED');
     return Scaffold(
-      appBar: AppBar(title: const Text('Multi-Channel WireGuard VPN')),
+      appBar: AppBar(
+        title: const Text('Multi-Channel VPN'),
+        actions: [
+          IconButton(icon: const Icon(Icons.save), tooltip: '保存配置', onPressed: _saveConfig),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -153,29 +242,60 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _cfUrlCtrl,
-            decoration: InputDecoration(
-              labelText: 'Cloudflare 节点下发地址',
-              suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes),
-            ),
+          SwitchListTile(
+            title: const Text('手动配置节点（跳过 API 下发）'),
+            value: _useManualNode,
+            onChanged: (v) => setState(() => _useManualNode = v),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<Map<String, dynamic>>(
-                  value: _selectedNode,
-                  decoration: const InputDecoration(labelText: '选择节点'),
-                  items: _nodes.map((n) => DropdownMenuItem(value: n, child: Text(n['name'] ?? n['id']))).toList(),
-                  onChanged: (v) => setState(() => _selectedNode = v),
-                ),
+          if (!_useManualNode) ...[
+            TextField(
+              controller: _cfUrlCtrl,
+              decoration: InputDecoration(
+                labelText: 'Cloudflare API 地址',
+                suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes),
               ),
-              const SizedBox(width: 8),
-              OutlinedButton(onPressed: _runNodeTest, child: const Text('测速')),
-            ],
-          ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _apiTokenCtrl,
+              decoration: const InputDecoration(labelText: 'API 访问 Token'),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField>(
+                    value: _selectedNode,
+                    decoration: const InputDecoration(labelText: '选择下发节点'),
+                    items: _nodes.map((n) => DropdownMenuItem(value: n, child: Text(n['name'] ?? n['id']))).toList(),
+                    onChanged: (v) => setState(() {
+                      _selectedNode = v;
+                      if (v != null && _h2OverrideCtrl.text.isEmpty) {
+                        _h2OverrideCtrl.text = v['h2_fallback'] ?? '';
+                      }
+                    }),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(onPressed: _runNodeTest, child: const Text('测速')),
+              ],
+            ),
+          ] else ...[
+            TextField(
+              controller: _manualWgEndpointCtrl,
+              decoration: const InputDecoration(labelText: '手动 WireGuard 端点（逗号分隔）'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _manualWgPubkeyCtrl,
+              decoration: const InputDecoration(labelText: '手动服务端 WG 公钥'),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton(onPressed: _runNodeTest, child: const Text('测试当前手动配置')),
+            ),
+          ],
           if (_testResult != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -184,6 +304,19 @@ class _HomePageState extends State<HomePage> {
                 'HTTP/2: ${_testResult!['h2_ok'] == true ? '${_testResult!['h2_rtt_ms']}ms' : '不通'}',
               ),
             ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _h2OverrideCtrl,
+            decoration: const InputDecoration(
+              labelText: 'HTTP/2 兜底 Server 地址（留空用节点默认）',
+              hintText: 'https://your-cf-domain.dpdns.org:443',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _h2TokenOverrideCtrl,
+            decoration: const InputDecoration(labelText: '兜底 Server Auth Token（留空用节点默认）'),
+          ),
           const SizedBox(height: 12),
           DropdownButtonFormField<int>(
             value: _forceMode,
