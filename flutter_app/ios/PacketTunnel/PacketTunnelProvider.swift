@@ -1,0 +1,68 @@
+import NetworkExtension
+import VpnCore
+
+class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol {
+    private let appGroup = "group.com.example.multivpn"
+
+    override func startTunnel(options: [String : NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+        let defaults = UserDefaults(suiteName: appGroup)
+        let nodeJson = defaults?.string(forKey: "node_json") ?? "{}"
+        let whitelistJson = defaults?.string(forKey: "whitelist_json") ?? "{}"
+        let excludedCIDRs = defaults?.stringArray(forKey: "excluded_cidrs") ?? []
+        let forceMode = Int32(defaults?.integer(forKey: "force_mode") ?? 0)
+
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        let ipv4 = NEIPv4Settings(addresses: ["10.8.0.2"], subnetMasks: ["255.255.255.0"])
+        ipv4.includedRoutes = [NEIPv4Route.default()]
+        ipv4.excludedRoutes = excludedCIDRs.compactMap { parseCIDR($0) }
+
+        settings.ipv4Settings = ipv4
+        settings.dnsSettings = NEDNSSettings(servers: ["10.8.0.1"])
+        settings.mtu = 1280
+
+        setTunnelNetworkSettings(settings) { [weak self] error in
+            if let error = error { completionHandler(error); return }
+            guard let self = self else { return }
+            var goErr: NSError?
+            MobileStartIOSVPN(nodeJson, whitelistJson, forceMode, self, &goErr)
+            if let goErr = goErr { completionHandler(goErr); return }
+            self.readPacketsFromTUN()
+            completionHandler(nil)
+        }
+    }
+
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        if let msg = String(data: messageData, encoding: .utf8), msg == "stats" {
+            completionHandler?(MobileGetStatsJSON().data(using: .utf8))
+            return
+        }
+        completionHandler?(nil)
+    }
+
+    private func readPacketsFromTUN() {
+        packetFlow.readPackets { [weak self] packets, _ in
+            for pkt in packets { MobilePushPacketFromTUN(pkt) }
+            self?.readPacketsFromTUN()
+        }
+    }
+
+    override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        MobileStopVPN()
+        completionHandler()
+    }
+
+    func protectSocket(_ fd: Int32) -> Bool { return true }
+    func onStateChanged(_ state: String?, detail: String?) {}
+    func writePacket(toTUN pkt: Data?) {
+        guard let pkt = pkt else { return }
+        packetFlow.writePackets([pkt], withProtocols: [NSNumber(value: AF_INET)])
+    }
+
+    private func parseCIDR(_ cidr: String) -> NEIPv4Route? {
+        let parts = cidr.split(separator: "/")
+        guard parts.count == 2, let prefix = Int(parts[1]), prefix >= 0, prefix <= 32 else { return nil }
+        let maskVal: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << (32 - prefix))
+        let mask = "\(maskVal >> 24 & 0xff).\(maskVal >> 16 & 0xff).\(maskVal >> 8 & 0xff).\(maskVal & 0xff)"
+        return NEIPv4Route(destinationAddress: String(parts[0]), subnetMask: mask)
+    }
+}

@@ -1,0 +1,166 @@
+package core
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+
+	"golang.org/x/net/http2"
+)
+
+var ErrAllChannelsUnreachable = errors.New("WireGuard 与 HTTP/2 兜底通道均不可达")
+
+type ForceMode int
+
+const (
+	ForceAuto ForceMode = iota
+	ForceWireGuard
+	ForceHTTP2
+)
+
+type NodeConfig struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	WGEndpoints []string `json:"wg_endpoints"`
+	WGPublicKey string   `json:"wg_pubkey"`
+	H2Fallback  string   `json:"h2_fallback"`
+	AuthToken   string   `json:"auth_token"`
+}
+
+type ChannelMode int
+
+const (
+	ModeWireGuard ChannelMode = iota
+	ModeHTTP2Fallback
+	ModeFailed
+)
+
+func (c ChannelMode) String() string {
+	switch c {
+	case ModeWireGuard:
+		return "WIRE_GUARD"
+	case ModeHTTP2Fallback:
+		return "HTTP2_FALLBACK"
+	default:
+		return "FAILED"
+	}
+}
+
+type TunnelManager struct {
+	node       NodeConfig
+	activeMode ChannelMode
+	forceMode  ForceMode
+	h2Client   *http.Client
+	stats      *TrafficStats
+}
+
+func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
+	tr := &http2.Transport{
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+	}
+	return &TunnelManager{
+		node:       node,
+		activeMode: ModeWireGuard,
+		forceMode:  force,
+		h2Client:   &http.Client{Transport: tr, Timeout: 8 * time.Second},
+		stats:      stats,
+	}
+}
+
+func (m *TunnelManager) ActiveMode() ChannelMode {
+	return m.activeMode
+}
+
+func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, error) {
+	if m.forceMode != ForceHTTP2 {
+		if m.probeWireGuardChannels(ctx) {
+			m.activeMode = ModeWireGuard
+			return ModeWireGuard, nil
+		}
+		if m.forceMode == ForceWireGuard {
+			m.activeMode = ModeFailed
+			return ModeFailed, fmt.Errorf("强制 WireGuard 模式失败: node=%s", m.node.ID)
+		}
+	}
+
+	if err := m.probeHTTP2Fallback(ctx); err == nil {
+		m.activeMode = ModeHTTP2Fallback
+		if m.stats != nil && m.forceMode == ForceAuto {
+			m.stats.IncFallback()
+		}
+		return ModeHTTP2Fallback, nil
+	}
+
+	m.activeMode = ModeFailed
+	return ModeFailed, fmt.Errorf("%w: node=%s", ErrAllChannelsUnreachable, m.node.ID)
+}
+
+func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) bool {
+	if len(m.node.WGEndpoints) == 0 {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	ch := make(chan bool, len(m.node.WGEndpoints))
+	for _, ep := range m.node.WGEndpoints {
+		go func(endpoint string) {
+			d := net.Dialer{Timeout: 2500 * time.Millisecond}
+			conn, err := d.DialContext(probeCtx, "udp", endpoint)
+			if err != nil {
+				ch <- false
+				return
+			}
+			_ = conn.Close()
+			ch <- true
+		}(ep)
+	}
+
+	for range m.node.WGEndpoints {
+		if <-ch {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
+	if m.node.H2Fallback == "" {
+		return errors.New("未配置 HTTP/2 兜底地址")
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	u, err := url.Parse(m.node.H2Fallback)
+	if err != nil {
+		return err
+	}
+
+	req := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "127.0.0.1:80"},
+		Header: http.Header{
+			"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
+		},
+		Body: pr,
+	}
+	req = req.WithContext(ctx)
+
+	resp, err := m.h2Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP/2 代理返回异常状态码: %d", resp.StatusCode)
+	}
+	return nil
+}

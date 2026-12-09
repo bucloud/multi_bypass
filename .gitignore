@@ -1,0 +1,5 @@
+.DS_Store
+flutter_app/.dart_tool
+flutter_app/build
+flutter_app/android/app/libs/*.aar
+fluter_app/ios/Frameworks/*.xcframework

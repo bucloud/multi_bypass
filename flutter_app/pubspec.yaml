@@ -1,0 +1,15 @@
+name: multi_vpn
+description: Cross-platform Multi-Channel WireGuard + HTTP/2 Fallback VPN
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.1
+
+flutter:
+  uses-material-design: true
