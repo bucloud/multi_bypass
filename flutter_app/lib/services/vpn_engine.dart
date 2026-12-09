@@ -21,19 +21,41 @@ class VpnEngine {
     return List<Map<String, dynamic>>.from(data['nodes']);
   }
 
-  /// 节点连通性与延迟测试（返回 wg_ok, wg_rtt_ms, h2_ok, h2_rtt_ms）
+  Future<Map<String, dynamic>?> leasePeer(String cfApiUrl, String token, String nodeId, String deviceId) async {
+    try {
+      final resp = await http.post(
+        Uri.parse('$cfApiUrl/api/v1/lease'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'node_id': nodeId, 'device_id': deviceId}),
+      );
+      if (resp.statusCode == 200) {
+        return jsonDecode(resp.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<Map<String, dynamic>> testNode(Map<String, dynamic> node) async {
     final raw = await _method.invokeMethod<String>('testNode', jsonEncode(node));
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
-  /// 获取实时流量与通道统计
   Future<Map<String, dynamic>> getStats() async {
     final raw = await _method.invokeMethod<String>('getStats');
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
-  /// 启动隧道（forceMode: 0=自动, 1=仅WG, 2=强制HTTP2兜底）
+  Future<String> getCoreLogs() async {
+    return (await _method.invokeMethod<String>('getLogs')) ?? '';
+  }
+
+  Future<void> clearCoreLogs() async {
+    await _method.invokeMethod('clearLogs');
+  }
+
   Future<void> connect({
     required Map<String, dynamic> node,
     required List<String> whitelistCidrs,
@@ -42,6 +64,8 @@ class VpnEngine {
     int forceMode = 0,
     List<String> androidPkgWhitelist = const [],
   }) async {
+    final clientIp = (node['client_ip'] as String?) ?? '10.172.96.2/24';
+    final ipOnly = clientIp.split('/').first;
     await _method.invokeMethod('start', {
       'node_json': jsonEncode(node),
       'whitelist_json': jsonEncode({
@@ -49,6 +73,7 @@ class VpnEngine {
         'domains': whitelistDomains,
         'dns_rewrites': dnsRewrites,
       }),
+      'client_ip': ipOnly,
       'excluded_cidrs': whitelistCidrs,
       'force_mode': forceMode,
       'pkg_whitelist': androidPkgWhitelist,

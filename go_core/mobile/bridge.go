@@ -61,61 +61,96 @@ func GetStatsJSON() string {
 	if s == nil || m == nil {
 		return "{}"
 	}
-	return s.SnapshotJSON(m.ActiveMode())
+	return s.SnapshotJSON(m.ActiveMode(), m.NodeID(), m.NodeName(), m.ActiveEndpoint(), m.ClientIP(), m.LastRttMs())
 }
+
+func GetLogs() string  { return core.DumpLogs() }
+func ClearLogs()       { core.ClearLogs() }
 
 func StopVPN() {
 	mu.Lock()
-	defer mu.Unlock()
-	if cancel != nil {
-		cancel()
-		cancel = nil
-	}
-	if engine != nil {
-		engine.Close()
-		engine = nil
-	}
+	c := cancel
+	e := engine
+	cancel = nil
+	engine = nil
 	stats = nil
 	mgrRef = nil
+	mu.Unlock()
+
+	core.Logf("[bridge] StopVPN called")
+	if c != nil {
+		c()
+	}
+	if e != nil {
+		e.Close()
+	}
 }
 
 func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.ForceMode, bridge PlatformBridge) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	// 先无死锁停止旧实例
+	StopVPN()
 
 	var node core.NodeConfig
 	if err := json.Unmarshal([]byte(nodeJSON), &node); err != nil {
+		bridge.OnStateChanged("ERROR", "节点 JSON 解析失败: "+err.Error())
 		return err
 	}
 	var wl core.WhitelistConfig
 	if err := json.Unmarshal([]byte(whitelistJSON), &wl); err != nil {
+		bridge.OnStateChanged("ERROR", "白名单 JSON 解析失败: "+err.Error())
 		return err
 	}
 
+	core.Logf("[bridge] 启动内核 node=%s endpoints=%v hasPriv=%v clientIP=%s",
+		node.ID, node.WGEndpoints, node.ClientPrivKey != "", node.ClientIP)
+
 	ctx, c := context.WithCancel(context.Background())
+	newStats := core.NewTrafficStats()
+	mgr := core.NewTunnelManager(node, newStats, force)
+
+	mu.Lock()
 	cancel = c
-	stats = core.NewTrafficStats()
-
-	bridge.OnStateChanged("CONNECTING", node.ID)
-
-	mgr := core.NewTunnelManager(node, stats, force)
+	stats = newStats
 	mgrRef = mgr
+	mu.Unlock()
+
+	bridge.OnStateChanged("CONNECTING", node.Name+" ("+node.ID+")")
+
 	mode, err := mgr.ConnectWithFallback(ctx)
 	if err != nil {
+		c()
+		bridge.OnStateChanged("ERROR", err.Error())
+		return err
+	}
+	if ctx.Err() != nil {
+		mgr.Close()
+		return ctx.Err()
+	}
+
+	eng, err := core.NewEngine(ctx, tunFd, mgr, wl, newStats, bridge.ProtectSocket, bridge.WritePacketToTUN)
+	if err != nil {
+		c()
+		core.Logf("[bridge] 引擎启动失败: %v", err)
 		bridge.OnStateChanged("ERROR", err.Error())
 		return err
 	}
 
+	mu.Lock()
+	if ctx.Err() != nil {
+		mu.Unlock()
+		eng.Close()
+		return ctx.Err()
+	}
+	engine = eng
+	mu.Unlock()
+
+	detail := node.Name + " (" + node.ID + ") -> " + mgr.ActiveEndpoint()
 	if mode == core.ModeWireGuard {
-		bridge.OnStateChanged("CONNECTED_WG", node.ID)
+		bridge.OnStateChanged("CONNECTED_WG", detail)
 	} else {
-		bridge.OnStateChanged("CONNECTED_H2", node.ID)
+		bridge.OnStateChanged("CONNECTED_H2", detail)
 	}
 
-	engine = core.NewEngine(ctx, tunFd, mgr, wl, stats, bridge.ProtectSocket, bridge.WritePacketToTUN)
-	go engine.Run()
+	go eng.Run()
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -56,13 +57,17 @@ func (c ChannelMode) String() string {
 }
 
 type TunnelManager struct {
+	mu             sync.RWMutex
 	node           NodeConfig
 	activeMode     ChannelMode
+	activeEndpoint string
+	lastRttMs      int64
 	forceMode      ForceMode
 	h2Client       *http.Client
 	stats          *TrafficStats
 	aliveEndpoints []string
 	wgTunnel       *WGTunnel
+	wssTunnel      *WSSTunnel
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
@@ -72,6 +77,7 @@ func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *Tu
 	return &TunnelManager{
 		node:       node,
 		activeMode: ModeWireGuard,
+		lastRttMs:  -1,
 		forceMode:  force,
 		h2Client:   &http.Client{Transport: tr, Timeout: 8 * time.Second},
 		stats:      stats,
@@ -79,32 +85,74 @@ func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *Tu
 }
 
 func (m *TunnelManager) ActiveMode() ChannelMode {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.activeMode
+}
+func (m *TunnelManager) NodeID() string   { return m.node.ID }
+func (m *TunnelManager) NodeName() string { return m.node.Name }
+func (m *TunnelManager) ActiveEndpoint() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.activeEndpoint
+}
+func (m *TunnelManager) ClientIP() string { return m.node.ClientIP }
+func (m *TunnelManager) LastRttMs() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastRttMs
 }
 
 func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
-	if m.activeMode == ModeWireGuard && len(m.aliveEndpoints) > 0 && m.node.ClientPrivKey != "" {
+	if m.activeMode == ModeWireGuard {
+		if len(m.aliveEndpoints) == 0 {
+			return errors.New("没有可用的 WireGuard 端点")
+		}
 		wg, err := StartWGTunnel(m.node.ClientPrivKey, m.node.WGPublicKey, m.aliveEndpoints[0], onRx)
 		if err != nil {
+			Logf("[mgr] StartWGTunnel 失败: %v", err)
 			return err
 		}
 		m.wgTunnel = wg
+		m.activeEndpoint = m.aliveEndpoints[0]
+		return nil
 	}
-	return nil
+	if m.activeMode == ModeHTTP2Fallback {
+		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, onRx)
+		if err != nil {
+			Logf("[mgr] StartWSSTunnel 失败: %v", err)
+			return err
+		}
+		m.wssTunnel = wt
+		m.activeEndpoint = m.node.H2Fallback
+		return nil
+	}
+	return errors.New("无效的通道状态")
 }
 
 func (m *TunnelManager) Close() {
-	if m.wgTunnel != nil {
-		m.wgTunnel.Close()
-		m.wgTunnel = nil
+	m.mu.Lock()
+	wg := m.wgTunnel
+	wss := m.wssTunnel
+	m.wgTunnel = nil
+	m.wssTunnel = nil
+	m.mu.Unlock()
+	if wg != nil {
+		wg.Close()
+	}
+	if wss != nil {
+		wss.Close()
 	}
 }
 
 func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, error) {
 	if m.forceMode != ForceHTTP2 {
-		if alive := m.probeWireGuardChannels(ctx); len(alive) > 0 {
+		if alive, rtt := m.probeWireGuardChannels(ctx); len(alive) > 0 {
 			m.aliveEndpoints = alive
+			m.activeEndpoint = alive[0]
+			m.lastRttMs = rtt
 			m.activeMode = ModeWireGuard
+			Logf("[probe] 选中 WireGuard 端点: %v (rtt=%dms)", alive, rtt)
 			return ModeWireGuard, nil
 		}
 		if m.forceMode == ForceWireGuard {
@@ -113,60 +161,75 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 		}
 	}
 
+	t0 := time.Now()
 	if err := m.probeHTTP2Fallback(ctx); err == nil {
 		m.activeMode = ModeHTTP2Fallback
+		m.activeEndpoint = m.node.H2Fallback
+		m.lastRttMs = time.Since(t0).Milliseconds()
 		if m.stats != nil && m.forceMode == ForceAuto {
 			m.stats.IncFallback()
 		}
+		Logf("[probe] 切换至兜底通道: %s (rtt=%dms)", m.node.H2Fallback, m.lastRttMs)
 		return ModeHTTP2Fallback, nil
+	} else {
+		Logf("[probe] 兜底通道失败: %v", err)
 	}
 
 	m.activeMode = ModeFailed
 	return ModeFailed, fmt.Errorf("%w: node=%s", ErrAllChannelsUnreachable, m.node.ID)
 }
 
-func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) []string {
+func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, int64) {
 	if len(m.node.WGEndpoints) == 0 {
-		return nil
+		return nil, -1
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	ch := make(chan string, len(m.node.WGEndpoints))
+	type probeRes struct {
+		ep  string
+		rtt int64
+	}
+	ch := make(chan probeRes, len(m.node.WGEndpoints))
 	for _, ep := range m.node.WGEndpoints {
 		go func(endpoint string) {
+			t0 := time.Now()
 			d := net.Dialer{Timeout: 2500 * time.Millisecond}
 			conn, err := d.DialContext(probeCtx, "udp", endpoint)
 			if err != nil {
-				ch <- ""
+				Logf("[probe] WG %s 不通: %v", endpoint, err)
+				ch <- probeRes{}
 				return
 			}
 			_ = conn.Close()
-			ch <- endpoint
+			ch <- probeRes{ep: endpoint, rtt: time.Since(t0).Milliseconds()}
 		}(ep)
 	}
 
 	var v6Alive, v4Alive []string
+	var minRtt int64 = -1
 	for range m.node.WGEndpoints {
-		ep := <-ch
-		if ep == "" {
+		r := <-ch
+		if r.ep == "" {
 			continue
 		}
-		host, _, err := net.SplitHostPort(ep)
+		if minRtt < 0 || r.rtt < minRtt {
+			minRtt = r.rtt
+		}
+		host, _, err := net.SplitHostPort(r.ep)
 		if err == nil {
 			if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-				v6Alive = append(v6Alive, ep)
+				v6Alive = append(v6Alive, r.ep)
 				continue
 			}
 		}
-		v4Alive = append(v4Alive, ep)
+		v4Alive = append(v4Alive, r.ep)
 	}
 
-	// 只要当前环境任意 IPv6 通道可用，就完全不走 IPv4
 	if len(v6Alive) > 0 {
-		return v6Alive
+		return v6Alive, minRtt
 	}
-	return v4Alive
+	return v4Alive, minRtt
 }
 
 func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
@@ -225,24 +288,16 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 }
 
 func (m *TunnelManager) ForwardPacket(pkt []byte) {
-	if m.activeMode == ModeWireGuard && m.wgTunnel != nil {
-		m.wgTunnel.SendPacket(pkt)
+	m.mu.RLock()
+	mode := m.activeMode
+	wg := m.wgTunnel
+	wss := m.wssTunnel
+	m.mu.RUnlock()
+	if mode == ModeWireGuard && wg != nil {
+		wg.SendPacket(pkt)
 		return
 	}
-}
-
-func pickEndpointByFlow(pkt []byte, alive []string) string {
-	if len(alive) == 1 {
-		return alive[0]
+	if mode == ModeHTTP2Fallback && wss != nil {
+		wss.SendPacket(pkt)
 	}
-	var h uint32 = 2166136261
-	if len(pkt) >= 24 {
-		h ^= uint32(pkt[9])
-		h *= 16777619
-		for _, b := range pkt[12:24] {
-			h ^= uint32(b)
-			h *= 16777619
-		}
-	}
-	return alive[int(h)%len(alive)]
 }

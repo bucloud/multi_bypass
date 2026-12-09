@@ -22,6 +22,7 @@ import VpnCore
                     let defaults = UserDefaults(suiteName: self.appGroup)
                     defaults?.set(args["node_json"], forKey: "node_json")
                     defaults?.set(args["whitelist_json"], forKey: "whitelist_json")
+                    defaults?.set(args["client_ip"] ?? "10.172.96.2", forKey: "client_ip")
                     defaults?.set(args["excluded_cidrs"], forKey: "excluded_cidrs")
                     defaults?.set(args["force_mode"] ?? 0, forKey: "force_mode")
                     self.startNETunnel(result: result)
@@ -37,14 +38,15 @@ import VpnCore
                     let res = MobileTestNode(nodeJson)
                     DispatchQueue.main.async { result(res) }
                 }
-            case "getStats":
+            case "getStats", "getLogs", "clearLogs":
                 NETunnelProviderManager.loadAllFromPreferences { managers, _ in
                     guard let session = managers?.first?.connection as? NETunnelProviderSession else {
-                        result("{}")
+                        result(call.method == "getStats" ? "{}" : "")
                         return
                     }
-                    try? session.sendProviderMessage("stats".data(using: .utf8)!) { data in
-                        result(data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
+                    let cmd = call.method == "getStats" ? "stats" : (call.method == "getLogs" ? "logs" : "clear_logs")
+                    try? session.sendProviderMessage(cmd.data(using: .utf8)!) { data in
+                        result(data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
                     }
                 }
             default:

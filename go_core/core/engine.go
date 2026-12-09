@@ -4,13 +4,15 @@ import (
 	"context"
 	"net"
 	"os"
+	"sync"
 )
 
 type ProtectFunc func(fd int32) bool
 type WriteTUNFunc func(pkt []byte)
 
 type Engine struct {
-	ctx      context.Context
+	ctx       context.Context
+	closeOnce sync.Once
 	tunFd    int
 	tunFile  *os.File
 	mgr      *TunnelManager
@@ -22,7 +24,7 @@ type Engine struct {
 	inChan   chan []byte
 }
 
-func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistConfig, stats *TrafficStats, protect ProtectFunc, writeTUN WriteTUNFunc) *Engine {
+func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistConfig, stats *TrafficStats, protect ProtectFunc, writeTUN WriteTUNFunc) (*Engine, error) {
 	var f *os.File
 	if tunFd >= 0 {
 		f = os.NewFile(uintptr(tunFd), "tun")
@@ -40,13 +42,16 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		writeTUN: writeTUN,
 		inChan:   make(chan []byte, 256),
 	}
-	_ = mgr.StartRealTunnel(func(rxPkt []byte) {
+	if err := mgr.StartRealTunnel(func(rxPkt []byte) {
 		e.writeBackToTUN(rxPkt)
 		if e.stats != nil {
 			e.stats.AddRx(uint64(len(rxPkt)))
 		}
-	})
-	return e
+	}); err != nil {
+		e.Close()
+		return nil, err
+	}
+	return e, nil
 }
 
 func (e *Engine) InjectPacket(pkt []byte) {
@@ -121,10 +126,12 @@ func (e *Engine) writeBackToTUN(pkt []byte) {
 }
 
 func (e *Engine) Close() {
-	if e.mgr != nil {
-		e.mgr.Close()
-	}
-	if e.tunFile != nil {
-		_ = e.tunFile.Close()
-	}
+	e.closeOnce.Do(func() {
+		if e.mgr != nil {
+			e.mgr.Close()
+		}
+		if e.tunFile != nil {
+			_ = e.tunFile.Close()
+		}
+	})
 }

@@ -1,0 +1,105 @@
+package core
+
+import (
+	"crypto/tls"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+type WSSTunnel struct {
+	conn   *websocket.Conn
+	txChan chan []byte
+	done   chan struct{}
+	once   sync.Once
+}
+
+func StartWSSTunnel(h2FallbackURL, authToken string, onRx func([]byte)) (*WSSTunnel, error) {
+	u, err := url.Parse(h2FallbackURL)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme == "https" {
+		u.Scheme = "wss"
+	} else if u.Scheme == "http" {
+		u.Scheme = "ws"
+	}
+	u.Path = "/tunnel"
+	u.RawQuery = "target=tun"
+
+	dialer := websocket.Dialer{
+		HandshakeTimeout: 6 * time.Second,
+		TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS13},
+	}
+	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
+	c, _, err := dialer.Dial(u.String(), hdr)
+	if err != nil {
+		return nil, err
+	}
+	Logf("[wss] 兜底隧道已连接 -> %s", u.String())
+
+	wt := &WSSTunnel{
+		conn:   c,
+		txChan: make(chan []byte, 256),
+		done:   make(chan struct{}),
+	}
+
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-wt.done:
+				return
+			case pkt := <-wt.txChan:
+				if err := wt.conn.WriteMessage(websocket.BinaryMessage, pkt); err != nil {
+					wt.Close()
+					return
+				}
+			case <-ticker.C:
+				_ = wt.conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			msgType, data, err := wt.conn.ReadMessage()
+			if err != nil {
+				Logf("[wss] 读流结束: %v", err)
+				wt.Close()
+				return
+			}
+			if msgType == websocket.BinaryMessage && len(data) > 0 && onRx != nil {
+				onRx(data)
+			}
+		}
+	}()
+
+	return wt, nil
+}
+
+func (w *WSSTunnel) SendPacket(pkt []byte) {
+	if w == nil {
+		return
+	}
+	cp := make([]byte, len(pkt))
+	copy(cp, pkt)
+	select {
+	case w.txChan <- cp:
+	default:
+	}
+}
+
+func (w *WSSTunnel) Close() {
+	if w == nil {
+		return
+	}
+	w.once.Do(func() {
+		close(w.done)
+		_ = w.conn.Close()
+	})
+}

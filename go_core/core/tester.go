@@ -20,8 +20,6 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 	res := NodeTestResult{NodeID: node.ID, WGRttMs: -1, H2RttMs: -1}
 	mgr := NewTunnelManager(node, nil, ForceAuto)
 
-	// 1. 测试 WireGuard 多通道最快 RTT
-	wgStart := time.Now()
 	if len(node.WGEndpoints) > 0 {
 		d := net.Dialer{Timeout: 2500 * time.Millisecond}
 		for _, ep := range node.WGEndpoints {
@@ -37,9 +35,7 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 			}
 		}
 	}
-	_ = wgStart
 
-	// 2. 测试 HTTP/2 兜底通道 RTT
 	h2Start := time.Now()
 	if err := mgr.probeHTTP2Fallback(ctx); err == nil {
 		res.H2OK = true

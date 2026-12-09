@@ -8,16 +8,17 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         let defaults = UserDefaults(suiteName: appGroup)
         let nodeJson = defaults?.string(forKey: "node_json") ?? "{}"
         let whitelistJson = defaults?.string(forKey: "whitelist_json") ?? "{}"
+        let clientIp = defaults?.string(forKey: "client_ip") ?? "10.172.96.2"
         let excludedCIDRs = defaults?.stringArray(forKey: "excluded_cidrs") ?? []
         let forceMode = Int32(defaults?.integer(forKey: "force_mode") ?? 0)
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        let ipv4 = NEIPv4Settings(addresses: ["10.8.0.2"], subnetMasks: ["255.255.255.0"])
+        let ipv4 = NEIPv4Settings(addresses: [clientIp], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         ipv4.excludedRoutes = excludedCIDRs.compactMap { parseCIDR($0) }
 
         settings.ipv4Settings = ipv4
-        settings.dnsSettings = NEDNSSettings(servers: ["10.8.0.1"])
+        settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1"])
         settings.mtu = 1280
 
         setTunnelNetworkSettings(settings) { [weak self] error in
@@ -32,8 +33,18 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
-        if let msg = String(data: messageData, encoding: .utf8), msg == "stats" {
+        let msg = String(data: messageData, encoding: .utf8) ?? ""
+        if msg == "stats" {
             completionHandler?(MobileGetStatsJSON().data(using: .utf8))
+            return
+        }
+        if msg == "logs" {
+            completionHandler?(MobileGetLogs().data(using: .utf8))
+            return
+        }
+        if msg == "clear_logs" {
+            MobileClearLogs()
+            completionHandler?("ok".data(using: .utf8))
             return
         }
         completionHandler?(nil)

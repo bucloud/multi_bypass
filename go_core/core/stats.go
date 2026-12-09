@@ -22,25 +22,27 @@ type TrafficStats struct {
 }
 
 type StatsSnapshot struct {
-	TxBytes       uint64 `json:"tx_bytes"`
-	RxBytes       uint64 `json:"rx_bytes"`
-	TxBps         uint64 `json:"tx_bps"`
-	RxBps         uint64 `json:"rx_bps"`
-	WGPackets     uint64 `json:"wg_packets"`
-	H2Packets     uint64 `json:"h2_packets"`
-	BypassPackets uint64 `json:"bypass_packets"`
-	DNSRewrites   uint64 `json:"dns_rewrites"`
-	FallbackCount uint64 `json:"fallback_count"`
-	UptimeSec     int64  `json:"uptime_sec"`
-	ActiveMode    string `json:"active_mode"`
+	TxBytes        uint64 `json:"tx_bytes"`
+	RxBytes        uint64 `json:"rx_bytes"`
+	TxBps          uint64 `json:"tx_bps"`
+	RxBps          uint64 `json:"rx_bps"`
+	WGPackets      uint64 `json:"wg_packets"`
+	H2Packets      uint64 `json:"h2_packets"`
+	BypassPackets  uint64 `json:"bypass_packets"`
+	DNSRewrites    uint64 `json:"dns_rewrites"`
+	FallbackCount  uint64 `json:"fallback_count"`
+	UptimeSec      int64  `json:"uptime_sec"`
+	ActiveMode     string `json:"active_mode"`
+	NodeID         string `json:"node_id"`
+	NodeName       string `json:"node_name"`
+	ActiveEndpoint string `json:"active_endpoint"`
+	ClientIP       string `json:"client_ip"`
+	RttMs          int64  `json:"rtt_ms"`
 }
 
 func NewTrafficStats() *TrafficStats {
 	now := time.Now()
-	return &TrafficStats{
-		startUnix: now.Unix(),
-		lastTick:  now,
-	}
+	return &TrafficStats{startUnix: now.Unix(), lastTick: now}
 }
 
 func (s *TrafficStats) AddTx(n uint64, mode ChannelMode) {
@@ -52,12 +54,12 @@ func (s *TrafficStats) AddTx(n uint64, mode ChannelMode) {
 	}
 }
 
-func (s *TrafficStats) AddRx(n uint64)        { s.rxBytes.Add(n) }
-func (s *TrafficStats) IncBypass()          { s.bypassPackets.Add(1) }
-func (s *TrafficStats) IncDNSRewrite()      { s.dnsRewrites.Add(1) }
-func (s *TrafficStats) IncFallback()        { s.fallbackCount.Add(1) }
+func (s *TrafficStats) AddRx(n uint64)   { s.rxBytes.Add(n) }
+func (s *TrafficStats) IncBypass()     { s.bypassPackets.Add(1) }
+func (s *TrafficStats) IncDNSRewrite() { s.dnsRewrites.Add(1) }
+func (s *TrafficStats) IncFallback()   { s.fallbackCount.Add(1) }
 
-func (s *TrafficStats) SnapshotJSON(mode ChannelMode) string {
+func (s *TrafficStats) SnapshotJSON(mode ChannelMode, nodeID, nodeName, activeEndpoint, clientIP string, rttMs int64) string {
 	now := time.Now()
 	tx := s.txBytes.Load()
 	rx := s.rxBytes.Load()
@@ -75,17 +77,22 @@ func (s *TrafficStats) SnapshotJSON(mode ChannelMode) string {
 		s.lastTick = now
 	}
 	snap := StatsSnapshot{
-		TxBytes:       tx,
-		RxBytes:       rx,
-		TxBps:         txBps,
-		RxBps:         rxBps,
-		WGPackets:     s.wgPackets.Load(),
-		H2Packets:     s.h2Packets.Load(),
-		BypassPackets: s.bypassPackets.Load(),
-		DNSRewrites:   s.dnsRewrites.Load(),
-		FallbackCount: s.fallbackCount.Load(),
-		UptimeSec:     now.Unix() - s.startUnix,
-		ActiveMode:    mode.String(),
+		TxBytes:        tx,
+		RxBytes:        rx,
+		TxBps:          txBps,
+		RxBps:          rxBps,
+		WGPackets:      s.wgPackets.Load(),
+		H2Packets:      s.h2Packets.Load(),
+		BypassPackets:  s.bypassPackets.Load(),
+		DNSRewrites:    s.dnsRewrites.Load(),
+		FallbackCount:  s.fallbackCount.Load(),
+		UptimeSec:      now.Unix() - s.startUnix,
+		ActiveMode:     mode.String(),
+		NodeID:         nodeID,
+		NodeName:       nodeName,
+		ActiveEndpoint: activeEndpoint,
+		ClientIP:       clientIP,
+		RttMs:          rttMs,
 	}
 	b, _ := json.Marshal(snap)
 	return string(b)

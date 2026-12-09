@@ -50,6 +50,11 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                     "getStats" -> result.success(Mobile.getStatsJSON())
+                    "getLogs" -> result.success(Mobile.getLogs())
+                    "clearLogs" -> {
+                        Mobile.clearLogs()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -66,6 +71,7 @@ class MainActivity : FlutterActivity() {
             action = MultiChannelVpnService.ACTION_START
             putExtra("node_json", args["node_json"] as? String)
             putExtra("whitelist_json", args["whitelist_json"] as? String)
+            putExtra("client_ip", args["client_ip"] as? String ?: "10.172.96.2")
             putExtra("force_mode", (args["force_mode"] as? Int) ?: 0)
             val pkgs = (args["pkg_whitelist"] as? List<String>) ?: emptyList()
             putStringArrayListExtra("pkg_whitelist", ArrayList(pkgs))

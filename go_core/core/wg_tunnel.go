@@ -13,7 +13,6 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
-// VirtualTUN 将 Engine 读取到的明文 IP 包桥接给 wireguard-go 加密发送，并把解密后的回包写回系统 TUN
 type VirtualTUN struct {
 	txChan chan []byte
 	events chan tun.Event
@@ -32,11 +31,11 @@ func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 	}
 }
 
-func (v *VirtualTUN) File() *os.File              { return nil }
-func (v *VirtualTUN) MTU() (int, error)           { return 1280, nil }
-func (v *VirtualTUN) Name() (string, error)       { return "utun-wg", nil }
-func (v *VirtualTUN) Events() <-chan tun.Event    { return v.events }
-func (v *VirtualTUN) BatchSize() int              { return 1 }
+func (v *VirtualTUN) File() *os.File           { return nil }
+func (v *VirtualTUN) MTU() (int, error)        { return 1280, nil }
+func (v *VirtualTUN) Name() (string, error)    { return "utun-wg", nil }
+func (v *VirtualTUN) Events() <-chan tun.Event { return v.events }
+func (v *VirtualTUN) BatchSize() int           { return 1 }
 
 func (v *VirtualTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	pkt, ok := <-v.txChan
@@ -91,9 +90,16 @@ func (v *VirtualTUN) PushOutbound(pkt []byte) {
 type WGTunnel struct {
 	dev  *device.Device
 	vtun *VirtualTUN
+	once sync.Once
 }
 
 func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byte)) (*WGTunnel, error) {
+	if clientPrivB64 == "" {
+		return nil, errors.New("client_privkey 为空，无法发起 WireGuard 握手")
+	}
+	if serverPubB64 == "" {
+		return nil, errors.New("wg_pubkey 为空，无法识别服务端")
+	}
 	privHex, err := b64ToHex(clientPrivB64)
 	if err != nil {
 		return nil, fmt.Errorf("client_privkey 无效: %w", err)
@@ -104,7 +110,11 @@ func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byt
 	}
 
 	vtun := NewVirtualTUN(onRx)
-	dev := device.NewDevice(vtun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "[wg] "))
+	logger := &device.Logger{
+		Verbosef: func(format string, args ...any) { Logf("[wg-v] "+format, args...) },
+		Errorf:   func(format string, args ...any) { Logf("[wg-e] "+format, args...) },
+	}
+	dev := device.NewDevice(vtun, conn.NewDefaultBind(), logger)
 
 	ipc := fmt.Sprintf(
 		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
@@ -118,6 +128,7 @@ func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byt
 		dev.Close()
 		return nil, fmt.Errorf("WireGuard 启动失败: %w", err)
 	}
+	Logf("[wg] 隧道已启动 -> endpoint=%s", endpoint)
 	return &WGTunnel{dev: dev, vtun: vtun}, nil
 }
 
@@ -128,9 +139,14 @@ func (w *WGTunnel) SendPacket(pkt []byte) {
 }
 
 func (w *WGTunnel) Close() {
-	if w != nil && w.dev != nil {
-		w.dev.Close()
+	if w == nil {
+		return
 	}
+	w.once.Do(func() {
+		if w.dev != nil {
+			w.dev.Close()
+		}
+	})
 }
 
 func b64ToHex(b64 string) (string, error) {

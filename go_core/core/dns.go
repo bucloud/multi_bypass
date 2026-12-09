@@ -12,7 +12,6 @@ type DNSRewriter struct {
 	rules     map[string]net.IP
 	router    *Router
 	directDNS string
-	tunnelDNS string
 	protect   ProtectFunc
 	stats     *TrafficStats
 }
@@ -28,21 +27,16 @@ func NewDNSRewriter(cfg WhitelistConfig, router *Router, protect ProtectFunc, st
 	if direct == "" {
 		direct = "223.5.5.5:53"
 	}
-	tunnel := cfg.TunnelDNS
-	if tunnel == "" {
-		tunnel = "1.1.1.1:53"
-	}
 	return &DNSRewriter{
 		rules:     rules,
 		router:    router,
 		directDNS: direct,
-		tunnelDNS: tunnel,
 		protect:   protect,
 		stats:     stats,
 	}
 }
 
-// HandleUDPPacket 处理来自 TUN 的 IPv4+UDP 53 端口报文，返回改写后的完整 IPv4+UDP 响应包
+// HandleUDPPacket 仅拦截命中“DNS改写规则”或“白名单域名”的查询；普通域名直接放行进 WireGuard 隧道去查 1.1.1.1
 func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 	if len(ipPkt) < 28 || (ipPkt[0]>>4) != 4 || ipPkt[9] != 17 {
 		return nil, false
@@ -62,11 +56,10 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 		return nil, false
 	}
 
-	var dnsResp []byte
-	// 1. 命中本地 DNS 改写规则（仅对 A 记录生效）
+	// 1. 命中本地 DNS 改写规则
 	if qtype == 1 {
 		if ip, ok := d.matchRewrite(qname); ok {
-			dnsResp = buildARecordResponse(dnsPayload, qend, ip)
+			dnsResp := buildARecordResponse(dnsPayload, qend, ip)
 			if d.stats != nil {
 				d.stats.IncDNSRewrite()
 			}
@@ -74,21 +67,18 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 		}
 	}
 
-	// 2. 命中白名单域名 -> 使用受保护直连 Socket 查询 DirectDNS，否则走 TunnelDNS
-	upstream := d.tunnelDNS
-	useDirect := d.router != nil && d.router.ShouldBypassDomain(qname)
-	if useDirect {
-		upstream = d.directDNS
+	// 2. 命中白名单域名 -> 本地直连 DNS 解析；其余域名返回 false 交由隧道转发
+	if d.router != nil && d.router.ShouldBypassDomain(qname) {
 		if d.stats != nil {
 			d.stats.IncBypass()
 		}
+		respPayload, err := d.forwardDNS(dnsPayload, d.directDNS)
+		if err == nil && len(respPayload) > 0 {
+			return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
+		}
 	}
 
-	respPayload, err := d.forwardDNS(dnsPayload, upstream, useDirect)
-	if err != nil || len(respPayload) == 0 {
-		return nil, false
-	}
-	return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
+	return nil, false
 }
 
 func (d *DNSRewriter) matchRewrite(qname string) (net.IP, bool) {
@@ -104,15 +94,12 @@ func (d *DNSRewriter) matchRewrite(qname string) (net.IP, bool) {
 	return nil, false
 }
 
-func (d *DNSRewriter) forwardDNS(query []byte, upstream string, protectSock bool) ([]byte, error) {
+func (d *DNSRewriter) forwardDNS(query []byte, upstream string) ([]byte, error) {
 	dialer := net.Dialer{Timeout: 2 * time.Second}
-	if protectSock && d.protect != nil {
+	if d.protect != nil {
 		dialer.Control = func(network, address string, c syscall.RawConn) error {
-			var fdErr error
-			_ = c.Control(func(fd uintptr) {
-				d.protect(int32(fd))
-			})
-			return fdErr
+			_ = c.Control(func(fd uintptr) { d.protect(int32(fd)) })
+			return nil
 		}
 	}
 	conn, err := dialer.Dial("udp", upstream)
@@ -160,9 +147,8 @@ func parseDNSQuestion(pkt []byte) (string, int, uint16) {
 func buildARecordResponse(query []byte, qend int, ip net.IP) []byte {
 	resp := make([]byte, qend+16)
 	copy(resp, query[:qend])
-	binary.BigEndian.PutUint16(resp[2:4], 0x8180) // Standard query response, No error
-	binary.BigEndian.PutUint16(resp[6:8], 1)      // ANCOUNT = 1
-	// Answer: Name pointer to offset 12 (0xC00C), Type A (1), Class IN (1), TTL 60, RDLENGTH 4, IP
+	binary.BigEndian.PutUint16(resp[2:4], 0x8180)
+	binary.BigEndian.PutUint16(resp[6:8], 1)
 	ans := resp[qend:]
 	binary.BigEndian.PutUint16(ans[0:2], 0xC00C)
 	binary.BigEndian.PutUint16(ans[2:4], 1)
@@ -180,11 +166,9 @@ func wrapUDPIPv4Response(reqIP []byte, ihl int, dnsResp []byte) []byte {
 	binary.BigEndian.PutUint16(out[2:4], uint16(totalLen))
 	out[8] = 64
 	out[9] = 17
-	copy(out[12:16], reqIP[16:20]) // src = old dst
-	copy(out[16:20], reqIP[12:16]) // dst = old src
+	copy(out[12:16], reqIP[16:20])
+	copy(out[16:20], reqIP[12:16])
 	binary.BigEndian.PutUint16(out[10:12], ipv4Checksum(out[:20]))
-
-	// UDP Header: swap ports
 	copy(out[20:22], reqIP[ihl+2:ihl+4])
 	copy(out[22:24], reqIP[ihl:ihl+2])
 	binary.BigEndian.PutUint16(out[24:26], uint16(8+len(dnsResp)))
