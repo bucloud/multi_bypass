@@ -81,6 +81,8 @@ jobs:
         run: |
           cd go_core
           go mod tidy
+          go get golang.org/x/mobile/bind
+          go install golang.org/x/mobile/cmd/gobind@latest
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
