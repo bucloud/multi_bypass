@@ -28,7 +28,7 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		f = os.NewFile(uintptr(tunFd), "tun")
 	}
 	r := NewRouter(wl)
-	return &Engine{
+	e := &Engine{
 		ctx:      ctx,
 		tunFd:    tunFd,
 		tunFile:  f,
@@ -40,6 +40,13 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		writeTUN: writeTUN,
 		inChan:   make(chan []byte, 256),
 	}
+	_ = mgr.StartRealTunnel(func(rxPkt []byte) {
+		e.writeBackToTUN(rxPkt)
+		if e.stats != nil {
+			e.stats.AddRx(uint64(len(rxPkt)))
+		}
+	})
+	return e
 }
 
 func (e *Engine) InjectPacket(pkt []byte) {
@@ -83,7 +90,6 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	// 1. 拦截并处理 DNS 改写与白名单域名分流（处理完直接 return，不再往下转发）
 	if respPkt, handled := e.dns.HandleUDPPacket(pkt); handled {
 		e.writeBackToTUN(respPkt)
 		if e.stats != nil {
@@ -92,7 +98,6 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	// 2. IP/CIDR 白名单分流检查（命中直接 return 放行）
 	dstIP := net.IPv4(pkt[16], pkt[17], pkt[18], pkt[19])
 	if e.router.ShouldBypassIP(dstIP) {
 		if e.stats != nil {
@@ -101,7 +106,6 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	// 3. 其余需要代理的流量：记录上行统计并交由 WireGuard 多通道 / 兜底转发
 	if e.stats != nil {
 		e.stats.AddTx(uint64(len(pkt)), e.mgr.ActiveMode())
 	}
@@ -117,6 +121,9 @@ func (e *Engine) writeBackToTUN(pkt []byte) {
 }
 
 func (e *Engine) Close() {
+	if e.mgr != nil {
+		e.mgr.Close()
+	}
 	if e.tunFile != nil {
 		_ = e.tunFile.Close()
 	}

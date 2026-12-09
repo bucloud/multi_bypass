@@ -26,12 +26,14 @@ const (
 )
 
 type NodeConfig struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	WGEndpoints []string `json:"wg_endpoints"`
-	WGPublicKey string   `json:"wg_pubkey"`
-	H2Fallback  string   `json:"h2_fallback"`
-	AuthToken   string   `json:"auth_token"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	WGEndpoints   []string `json:"wg_endpoints"`
+	WGPublicKey   string   `json:"wg_pubkey"`
+	ClientPrivKey string   `json:"client_privkey"`
+	ClientIP      string   `json:"client_ip"`
+	H2Fallback    string   `json:"h2_fallback"`
+	AuthToken     string   `json:"auth_token"`
 }
 
 type ChannelMode int
@@ -60,6 +62,7 @@ type TunnelManager struct {
 	h2Client       *http.Client
 	stats          *TrafficStats
 	aliveEndpoints []string
+	wgTunnel       *WGTunnel
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
@@ -77,6 +80,24 @@ func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *Tu
 
 func (m *TunnelManager) ActiveMode() ChannelMode {
 	return m.activeMode
+}
+
+func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
+	if m.activeMode == ModeWireGuard && len(m.aliveEndpoints) > 0 && m.node.ClientPrivKey != "" {
+		wg, err := StartWGTunnel(m.node.ClientPrivKey, m.node.WGPublicKey, m.aliveEndpoints[0], onRx)
+		if err != nil {
+			return err
+		}
+		m.wgTunnel = wg
+	}
+	return nil
+}
+
+func (m *TunnelManager) Close() {
+	if m.wgTunnel != nil {
+		m.wgTunnel.Close()
+		m.wgTunnel = nil
+	}
 }
 
 func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, error) {
@@ -125,13 +146,27 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) []string {
 		}(ep)
 	}
 
-	var alive []string
+	var v6Alive, v4Alive []string
 	for range m.node.WGEndpoints {
-		if ep := <-ch; ep != "" {
-			alive = append(alive, ep)
+		ep := <-ch
+		if ep == "" {
+			continue
 		}
+		host, _, err := net.SplitHostPort(ep)
+		if err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+				v6Alive = append(v6Alive, ep)
+				continue
+			}
+		}
+		v4Alive = append(v4Alive, ep)
 	}
-	return alive
+
+	// 只要当前环境任意 IPv6 通道可用，就完全不走 IPv4
+	if len(v6Alive) > 0 {
+		return v6Alive
+	}
+	return v4Alive
 }
 
 func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
@@ -144,7 +179,6 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		return err
 	}
 
-	// 1. 优先尝试 Cloudflare 兼容的 WebSocket (wss://.../tunnel?target=probe)
 	wsURL := *u
 	if wsURL.Scheme == "https" {
 		wsURL.Scheme = "wss"
@@ -164,7 +198,6 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		return nil
 	}
 
-	// 2. 回退校验直连 HTTP/2 CONNECT
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
@@ -191,15 +224,10 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	return nil
 }
 
-// ForwardPacket 按当前通道模式与五元组哈希分发数据包
 func (m *TunnelManager) ForwardPacket(pkt []byte) {
-	if m.activeMode == ModeWireGuard && len(m.aliveEndpoints) > 0 {
-		targetEp := pickEndpointByFlow(pkt, m.aliveEndpoints)
-		_ = targetEp // 交由对应 targetEp 的 wireguard-go Peer/Conn 发送
+	if m.activeMode == ModeWireGuard && m.wgTunnel != nil {
+		m.wgTunnel.SendPacket(pkt)
 		return
-	}
-	if m.activeMode == ModeHTTP2Fallback {
-		// 交由已建立的 WebSocket (/tunnel) 或 H2 流发送
 	}
 }
 

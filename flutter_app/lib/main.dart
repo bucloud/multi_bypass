@@ -53,7 +53,11 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _loadSavedConfig();
+    _loadSavedConfig().then((_) {
+  if (!_useManualNode && _cfUrlCtrl.text.startsWith('http')) {
+    _loadNodes();
+  }
+});;
     _engine.statusStream.listen((event) {
       if (!mounted) return;
       setState(() {
