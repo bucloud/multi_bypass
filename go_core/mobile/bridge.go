@@ -49,7 +49,7 @@ func PushPacketFromTUN(pkt []byte) {
 }
 
 func TestNode(nodeJSON string) string {
-	ctx, c := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, c := context.WithTimeout(context.Background(), 12*time.Second)
 	defer c()
 	return core.TestNodeConnectivityJSON(ctx, nodeJSON)
 }
@@ -105,7 +105,7 @@ func PrecheckConnection(nodeJSON string, forceMode int32) string {
 	if force == core.ForceWireGuard && node.ClientPrivKey == "" {
 		return "client_privkey 为空，无法发起 WireGuard 握手"
 	}
-	ctx, c := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, c := context.WithTimeout(context.Background(), 12*time.Second)
 	defer c()
 	mgr := core.NewTunnelManager(node, nil, force)
 	mode, err := mgr.ConnectWithFallback(ctx)

@@ -290,12 +290,16 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + m.node.AuthToken}}
-	conn, _, wsErr := dialer.DialContext(ctx, wsURL.String(), hdr)
+	conn, wsResp, wsErr := dialer.DialContext(ctx, wsURL.String(), hdr)
 	if wsErr == nil {
 		_ = conn.Close()
 		return nil
 	}
-	Logf("[probe] WSS 探测失败 (%s): %v", wsURL.String(), wsErr)
+	wsCode := 0
+	if wsResp != nil {
+		wsCode = wsResp.StatusCode
+	}
+	Logf("[probe] WSS 探测失败 (%s) http=%d: %v", wsURL.String(), wsCode, wsErr)
 	wsHint := wsErr.Error()
 	if strings.Contains(wsHint, "x509:") {
 		wsHint = fmt.Sprintf("TLS证书校验失败(%v)，请在配置页开启「跳过兜底 TLS 证书校验」", wsErr)
