@@ -18,7 +18,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         ipv4.excludedRoutes = excludedCIDRs.compactMap { parseCIDR($0) }
 
         settings.ipv4Settings = ipv4
-        settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1"])
+        let ipv6 = NEIPv6Settings(addresses: ["fd00:10:172:96::2"], networkPrefixLengths: [64])
+        ipv6.includedRoutes = [NEIPv6Route.default()]
+        settings.ipv6Settings = ipv6
+        settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "2606:4700:4700::1111"])
         settings.mtu = 1380
 
         setTunnelNetworkSettings(settings) { [weak self] error in
@@ -66,7 +69,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
     func onStateChanged(_ state: String?, detail: String?) {}
     func writePacket(toTUN pkt: Data?) {
         guard let pkt = pkt else { return }
-        packetFlow.writePackets([pkt], withProtocols: [NSNumber(value: AF_INET)])
+        let proto = ((pkt.first ?? 0) >> 4) == 6 ? AF_INET6 : AF_INET
+        packetFlow.writePackets([pkt], withProtocols: [NSNumber(value: proto)])
     }
 
     private func parseCIDR(_ cidr: String) -> NEIPv4Route? {

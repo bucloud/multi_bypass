@@ -131,19 +131,30 @@ func (e *Engine) Run() {
 }
 
 func (e *Engine) handlePacket(pkt []byte) {
-	if len(pkt) < 20 || (pkt[0]>>4) != 4 {
+	if len(pkt) < 20 {
 		return
 	}
-
-	if respPkt, handled := e.dns.HandleUDPPacket(pkt); handled {
-		e.writeBackToTUN(respPkt)
-		if e.stats != nil {
-			e.stats.AddRx(uint64(len(respPkt)))
+	ipVer := pkt[0] >> 4
+	var dstAddr netip.Addr
+	switch ipVer {
+	case 4:
+		if respPkt, handled := e.dns.HandleUDPPacket(pkt); handled {
+			e.writeBackToTUN(respPkt)
+			if e.stats != nil {
+				e.stats.AddRx(uint64(len(respPkt)))
+			}
+			return
 		}
+		dstAddr = netip.AddrFrom4([4]byte(pkt[16:20]))
+	case 6:
+		if len(pkt) < 40 {
+			return
+		}
+		dstAddr = netip.AddrFrom16([16]byte(pkt[24:40]))
+	default:
 		return
 	}
 
-	dstAddr := netip.AddrFrom4([4]byte(pkt[16:20]))
 	if e.router.ShouldBypassAddr(dstAddr) {
 		if e.stats != nil {
 			e.stats.IncBypass()
