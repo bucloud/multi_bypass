@@ -84,6 +84,24 @@ type TunnelManager struct {
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
 	tr := &http2.Transport{
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+			raw, err := SmartDialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			c := cfg.Clone()
+			if c.ServerName == "" {
+				if h, _, e := net.SplitHostPort(addr); e == nil {
+					c.ServerName = h
+				}
+			}
+			tlsConn := tls.Client(raw, c)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		},
 	}
 	return &TunnelManager{
 		node:       node,
@@ -286,6 +304,7 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	wsURL.RawQuery = q.Encode()
 
 	dialer := websocket.Dialer{
+		NetDialContext:   SmartDialContext,
 		HandshakeTimeout: 5 * time.Second,
 		TLSClientConfig:  tlsCfg,
 	}

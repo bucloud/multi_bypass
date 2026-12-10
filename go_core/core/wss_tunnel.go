@@ -48,6 +48,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 	u.RawQuery = q.Encode()
 
 	dialer := websocket.Dialer{
+		NetDialContext:   SmartDialContext,
 		HandshakeTimeout: 6 * time.Second,
 		TLSClientConfig:  tlsCfg,
 	}
