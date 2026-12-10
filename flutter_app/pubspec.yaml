@@ -1,7 +1,7 @@
 name: multi_vpn
 description: Cross-platform Multi-Channel WireGuard + WSS/HTTP2 Fallback VPN
 publish_to: "none"
-version: 1.0.0+1
+version: 0.0.8+1
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

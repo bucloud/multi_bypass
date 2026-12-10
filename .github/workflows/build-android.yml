@@ -1,9 +1,12 @@
 name: Build Android
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
     paths:
       - 'go_core/**'
       - 'flutter_app/lib/**'
@@ -60,9 +63,24 @@ jobs:
           [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
           cd flutter_app
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 --build-name="1.0.${GITHUB_RUN_NUMBER}" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
+          BASE_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          BRANCH_TAIL=$(echo "${GITHUB_REF_NAME}" | sed 's/[^a-zA-Z0-9]/-/g')
+          VER_NAME="${BASE_VER}-${BRANCH_TAIL}.${GITHUB_RUN_NUMBER}"
+          echo "BRANCH_TAIL=${BRANCH_TAIL}" >> $GITHUB_ENV
+          echo "VER_NAME=${VER_NAME}" >> $GITHUB_ENV
+          flutter build apk --release --target-platform android-arm64 --build-name="${VER_NAME}" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release-arm64-apk
-          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          name: app-${{ env.BRANCH_TAIL }}-arm64-apk
+          path: flutter_app/build/app/outputs/flutter-apk/MultiChannelVPN-*-arm64.apk
+
+      - name: Publish branch pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: branch-${{ env.BRANCH_TAIL }}
+          name: v${{ env.VER_NAME }}
+          prerelease: true
+          make_latest: false
+          files: flutter_app/build/app/outputs/flutter-apk/MultiChannelVPN-*-arm64.apk

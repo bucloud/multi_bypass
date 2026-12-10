@@ -71,7 +71,7 @@ class _HomePageState extends State<HomePage> {
   Map? _testResult;
   Map _stats = {};
   Map<String, dynamic> _netInfo = {};
-  String _appVersion = '1.0.0';
+  String _appVersion = '0.0.8';
   int _appBuild = 1;
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');
@@ -295,12 +295,31 @@ class _HomePageState extends State<HomePage> {
   }
 
   int _compareSemver(String a, String b) {
-    final pa = a.split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
-    final pb = b.split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
+    List<String> splitVer(String s) {
+      final clean = s.trim().replaceFirst(RegExp(r'^v'), '');
+      final idx = clean.indexOf('-');
+      if (idx < 0) return [clean, ''];
+      return [clean.substring(0, idx), clean.substring(idx + 1)];
+    }
+
+    final sa = splitVer(a);
+    final sb = splitVer(b);
+    final tailA = sa[1].split('.').first.toLowerCase();
+    final tailB = sb[1].split('.').first.toLowerCase();
+    if (tailA != tailB) return 0;
+
+    final pa = sa[0].split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
+    final pb = sb[0].split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
     for (var i = 0; i < 3; i++) {
       final va = i < pa.length ? pa[i] : 0;
       final vb = i < pb.length ? pb[i] : 0;
       if (va != vb) return va.compareTo(vb);
+    }
+
+    if (tailA.isNotEmpty) {
+      final seqA = sa[1].contains('.') ? (int.tryParse(sa[1].split('.').last) ?? 0) : 0;
+      final seqB = sb[1].contains('.') ? (int.tryParse(sb[1].split('.').last) ?? 0) : 0;
+      if (seqA != seqB) return seqA.compareTo(seqB);
     }
     return 0;
   }
@@ -309,7 +328,7 @@ class _HomePageState extends State<HomePage> {
     final info = await _engine.getAppVersion();
     if (mounted) {
       setState(() {
-        _appVersion = (info['version'] ?? '1.0.0').toString();
+        _appVersion = (info['version'] ?? '0.0.8').toString();
         _appBuild = (info['build'] as num?)?.toInt() ?? 1;
       });
     }
@@ -322,6 +341,7 @@ class _HomePageState extends State<HomePage> {
       final rel = await _engine.checkGithubUpdate(
         repo: _hardcodedRepo,
         githubToken: token,
+        currentVersion: _appVersion,
       );
       if (rel == null) return;
       final remoteVer = (rel['version'] ?? '').toString();

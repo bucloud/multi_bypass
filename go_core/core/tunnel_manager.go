@@ -367,17 +367,9 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 }
 
 func (m *TunnelManager) ForwardPacket(pkt []byte) {
-	mode := ChannelMode(m.fastMode.Load())
-	if mode == ModeWireGuard {
-		if wg := m.fastWG.Load(); wg != nil {
-			wg.SendPacket(pkt)
-		}
-		return
-	}
-	if mode == ModeHTTP2Fallback {
-		if wss := m.fastWSS.Load(); wss != nil {
-			wss.SendPacket(pkt)
-		}
+	// WG-over-WSS 模式下同样必须先经过 WGTunnel 加密，再由本地 UDP 转发至 WSSTunnel
+	if wg := m.fastWG.Load(); wg != nil {
+		wg.SendPacket(pkt)
 	}
 }
 

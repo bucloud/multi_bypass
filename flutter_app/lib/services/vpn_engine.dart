@@ -157,15 +157,24 @@ class VpnEngine {
   Future<Map<String, dynamic>> getAppVersion() async {
     try {
       final res = await _method.invokeMethod<Map>('getAppVersion');
-      return Map<String, dynamic>.from(res ?? {'version': '1.0.0', 'build': 1});
+      return Map<String, dynamic>.from(res ?? {'version': '0.0.8', 'build': 1});
     } catch (_) {
-      return {'version': '1.0.0', 'build': 1};
+      return {'version': '0.0.8', 'build': 1};
     }
+  }
+
+  static String _extractBranchTail(String version) {
+    final v = version.trim().replaceFirst(RegExp(r'^v'), '');
+    final idx = v.indexOf('-');
+    if (idx < 0 || idx + 1 >= v.length) return '';
+    final tail = v.substring(idx + 1);
+    return tail.split('.').first.toLowerCase();
   }
 
   Future<Map<String, dynamic>?> checkGithubUpdate({
     String repo = 'bucloud/multi_bypass',
     String? githubToken,
+    String currentVersion = '',
   }) async {
     final headers = <String, String>{
       'Accept': 'application/vnd.github+json',
@@ -174,34 +183,58 @@ class VpnEngine {
     if (githubToken != null && githubToken.trim().isNotEmpty) {
       headers['Authorization'] = 'Bearer ${githubToken.trim()}';
     }
-    var resp = await http.get(
-      Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+    final currentTail = _extractBranchTail(currentVersion);
+    final listResp = await http.get(
+      Uri.parse('https://api.github.com/repos/$repo/releases?per_page=30'),
       headers: headers,
     );
-    Map<String, dynamic> data;
-    if (resp.statusCode == 404) {
-      final listResp = await http.get(
-        Uri.parse('https://api.github.com/repos/$repo/releases?per_page=1'),
-        headers: headers,
-      );
-      if (listResp.statusCode == 404) {
-        throw Exception('仓库或 Token 无权访问 (404)，请确认 Token 已授权 $repo 的 Contents:Read-only');
-      }
-      if (listResp.statusCode != 200) {
-        throw Exception('检查更新失败: HTTP ${listResp.statusCode}');
-      }
-      final arr = jsonDecode(listResp.body) as List;
-      if (arr.isEmpty) {
-        throw Exception('仓库暂无已发布的 Release（请先推送 v* Tag 触发 release.yml）');
-      }
-      data = Map<String, dynamic>.from(arr.first as Map);
-    } else if (resp.statusCode != 200) {
-      throw Exception('检查更新失败: HTTP ${resp.statusCode}');
-    } else {
-      data = jsonDecode(resp.body) as Map<String, dynamic>;
+    if (listResp.statusCode == 404) {
+      throw Exception('仓库或 Token 无权访问 (404)，请确认 Token 已授权 $repo 的 Contents:Read-only');
     }
-    final tag = (data['tag_name'] ?? '').toString();
-    final assets = (data['assets'] as List?) ?? [];
+    if (listResp.statusCode != 200) {
+      throw Exception('检查更新失败: HTTP ${listResp.statusCode}');
+    }
+    final arr = jsonDecode(listResp.body) as List;
+    if (arr.isEmpty) {
+      throw Exception('仓库暂无已发布的 Release');
+    }
+
+    Map<String, dynamic>? matched;
+    String matchedVer = '';
+    for (final item in arr) {
+      final rel = Map<String, dynamic>.from(item as Map);
+      if (rel['draft'] == true) continue;
+      final isPre = rel['prerelease'] == true;
+      final tag = (rel['tag_name'] ?? '').toString();
+      final relName = (rel['name'] ?? '').toString();
+      final rawVer = RegExp(r'^v?[0-9]+\.[0-9]+').hasMatch(relName)
+          ? relName.replaceFirst(RegExp(r'^v'), '')
+          : tag.replaceFirst(RegExp(r'^v'), '');
+      final remoteTail = _extractBranchTail(rawVer);
+
+      // 通道隔离：不带尾巴的正式版只升正式版；带尾巴的分支包只升同尾巴分支包
+      if (currentTail.isEmpty) {
+        if (isPre || remoteTail.isNotEmpty) continue;
+      } else {
+        if (remoteTail != currentTail) continue;
+      }
+
+      final assets = (rel['assets'] as List?) ?? [];
+      final hasApk = assets.any(
+        (a) => ((a as Map)['name'] ?? '').toString().toLowerCase().endsWith('.apk'),
+      );
+      if (!hasApk) continue;
+      matched = rel;
+      matchedVer = rawVer;
+      break;
+    }
+
+    if (matched == null) {
+      return null;
+    }
+
+    final tag = (matched['tag_name'] ?? '').toString();
+    final assets = (matched['assets'] as List?) ?? [];
     String? apkUrl;
     final hasToken = githubToken != null && githubToken.trim().isNotEmpty;
     for (final a in assets) {
@@ -216,11 +249,12 @@ class VpnEngine {
       }
     }
     return {
-      'tag': tag,
-      'version': tag.replaceFirst(RegExp(r'^v'), ''),
-      'notes': (data['body'] ?? '').toString(),
+      'tag': 'v$matchedVer',
+      'raw_tag': tag,
+      'version': matchedVer,
+      'notes': (matched['body'] ?? '').toString(),
       'apk_url': apkUrl ?? '',
-      'html_url': (data['html_url'] ?? '').toString(),
+      'html_url': (matched['html_url'] ?? '').toString(),
     };
   }
 

@@ -3,7 +3,7 @@ name: Build iOS (Unsigned)
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
     paths:
       - 'go_core/**'
       - 'flutter_app/lib/**'
@@ -41,7 +41,10 @@ jobs:
           cp -rn /tmp/skel_ios/ios/* flutter_app/ios/ 2>/dev/null || true
           cd flutter_app
           flutter pub get
-          flutter build ios --config-only --release --no-codesign
+          BASE_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          BRANCH_TAIL=$(echo "${GITHUB_REF_NAME}" | sed 's/[^a-zA-Z0-9]/-/g')
+          VER_NAME="${BASE_VER}-${BRANCH_TAIL}.${GITHUB_RUN_NUMBER}"
+          flutter build ios --config-only --release --no-codesign --build-name="${VER_NAME}" --build-number="${GITHUB_RUN_NUMBER}"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos \
             -derivedDataPath build/ios_derived \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
@@ -50,9 +53,9 @@ jobs:
             build
           mkdir -p build/ios/Payload
           cp -r build/ios_derived/Build/Products/Release-iphoneos/Runner.app build/ios/Payload/
-          (cd build/ios && zip -qr MultiChannelVPN-unsigned.ipa Payload)
+          (cd build/ios && zip -qr "MultiChannelVPN-${VER_NAME}-unsigned.ipa" Payload)
 
       - uses: actions/upload-artifact@v4
         with:
           name: ios-unsigned-ipa
-          path: flutter_app/build/ios/MultiChannelVPN-unsigned.ipa
+          path: flutter_app/build/ios/MultiChannelVPN-*-unsigned.ipa
