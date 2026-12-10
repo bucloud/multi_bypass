@@ -1,11 +1,14 @@
 package com.example.multivpn
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
@@ -16,15 +19,46 @@ import mobile.Mobile
 
 class MainActivity : FlutterActivity() {
     private val REQ_VPN = 1001
+    private val REQ_LOC = 1002
     private var pendingArgs: Map<String, Any>? = null
+    private var pendingFromWidget = false
     private var eventSink: EventChannel.EventSink? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        NetworkAutoMonitor.syncWithConfig(applicationContext)
+        handleWidgetLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleWidgetLaunchIntent(intent)
+    }
+
+    private fun handleWidgetLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra("extra_auto_connect", false) == true && VpnConfigStore.hasLastConnect(this)) {
+            pendingFromWidget = true
+            val prep = VpnService.prepare(this)
+            if (prep != null) {
+                startActivityForResult(prep, REQ_VPN)
+            } else {
+                VpnConfigStore.buildStartIntent(this)?.let {
+                    VpnConfigStore.startServiceCompat(this, it)
+                }
+                pendingFromWidget = false
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "multivpn/events")
             .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(args: Any?, sink: EventChannel.EventSink?) { eventSink = sink }
+                override fun onListen(args: Any?, sink: EventChannel.EventSink?) {
+                    eventSink = sink
+                    sink?.success(mapOf("state" to MultiChannelVpnService.currentState, "detail" to MultiChannelVpnService.currentDetail))
+                }
                 override fun onCancel(args: Any?) { eventSink = null }
             })
 
@@ -36,7 +70,20 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> {
-                        pendingArgs = call.arguments as? Map<String, Any>
+                        val args = call.arguments as? Map<String, Any>
+                        pendingArgs = args
+                        if (args != null) {
+                            val pkgs = (args["pkg_whitelist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            VpnConfigStore.saveLastConnect(
+                                this,
+                                args["node_json"] as? String ?: "{}",
+                                args["whitelist_json"] as? String ?: "{}",
+                                args["client_ip"] as? String ?: "10.172.96.2",
+                                (args["force_mode"] as? Int) ?: 0,
+                                pkgs
+                            )
+                            VpnWidgetProvider.updateAllWidgets(this)
+                        }
                         val intent = VpnService.prepare(this)
                         if (intent != null) startActivityForResult(intent, REQ_VPN) else launchVpnService()
                         result.success(true)
@@ -45,6 +92,41 @@ class MainActivity : FlutterActivity() {
                         startService(Intent(this, MultiChannelVpnService::class.java).apply {
                             action = MultiChannelVpnService.ACTION_STOP
                         })
+                        result.success(true)
+                    }
+                    "setAutoNetworkConfig" -> {
+                        val args = call.arguments as? Map<String, Any> ?: emptyMap()
+                        val enabled = args["enabled"] as? Boolean ?: false
+                        val onCellular = args["on_cellular"] as? Boolean ?: false
+                        val wifiPolicy = args["wifi_policy"] as? String ?: "whitelist_bypass"
+                        val trustedSsids = args["trusted_ssids"] as? String ?: ""
+                        VpnConfigStore.saveAutoConfig(this, enabled, onCellular, wifiPolicy, trustedSsids)
+                        NetworkAutoMonitor.syncWithConfig(applicationContext)
+                        result.success(true)
+                    }
+                    "getAutoNetworkConfig" -> {
+                        result.success(mapOf(
+                            "enabled" to VpnConfigStore.isAutoEnabled(this),
+                            "on_cellular" to VpnConfigStore.isAutoOnCellular(this),
+                            "wifi_policy" to VpnConfigStore.getAutoWifiPolicy(this),
+                            "trusted_ssids" to VpnConfigStore.getTrustedSsidsRaw(this),
+                            "has_location_perm" to NetworkAutoMonitor.hasLocationPermission(this)
+                        ))
+                    }
+                    "getCurrentWifiSsid" -> {
+                        val hasPerm = NetworkAutoMonitor.hasLocationPermission(this)
+                        val ssid = NetworkAutoMonitor.getCurrentWifiSsid(this) ?: ""
+                        result.success(mapOf(
+                            "has_perm" to hasPerm,
+                            "ssid" to ssid
+                        ))
+                    }
+                    "requestLocationPermission" -> {
+                        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        }
+                        ActivityCompat.requestPermissions(this, perms.toTypedArray(), REQ_LOC)
                         result.success(true)
                     }
                     "testNode" -> {
@@ -73,6 +155,17 @@ class MainActivity : FlutterActivity() {
                     "resetPenalties" -> {
                         Mobile.resetPenalties()
                         result.success(true)
+                    }
+                    "encryptShareConfig" -> {
+                        val args = call.arguments as? Map<String, Any> ?: emptyMap()
+                        val apiUrl = args["api_url"] as? String ?: ""
+                        val token = args["token"] as? String ?: ""
+                        val ttlSec = (args["ttl_seconds"] as? Number)?.toLong() ?: 0L
+                        result.success(Mobile.encryptShareConfig(apiUrl, token, ttlSec))
+                    }
+                    "decryptShareConfig" -> {
+                        val cipher = call.arguments as? String ?: ""
+                        result.success(Mobile.decryptShareConfig(cipher))
                     }
                     "getAppVersion" -> {
                         try {
@@ -112,7 +205,16 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_VPN && resultCode == Activity.RESULT_OK) launchVpnService()
+        if (requestCode == REQ_VPN && resultCode == Activity.RESULT_OK) {
+            if (pendingFromWidget) {
+                pendingFromWidget = false
+                VpnConfigStore.buildStartIntent(this)?.let {
+                    VpnConfigStore.startServiceCompat(this, it)
+                }
+            } else {
+                launchVpnService()
+            }
+        }
     }
 
     private fun launchVpnService() {
@@ -123,9 +225,9 @@ class MainActivity : FlutterActivity() {
             putExtra("whitelist_json", args["whitelist_json"] as? String)
             putExtra("client_ip", args["client_ip"] as? String ?: "10.172.96.2")
             putExtra("force_mode", (args["force_mode"] as? Int) ?: 0)
-            val pkgs = (args["pkg_whitelist"] as? List<String>) ?: emptyList()
+            val pkgs = (args["pkg_whitelist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
             putStringArrayListExtra("pkg_whitelist", ArrayList(pkgs))
         }
-        startForegroundService(intent)
+        VpnConfigStore.startServiceCompat(this, intent)
     }
 }

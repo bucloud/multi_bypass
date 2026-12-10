@@ -4,11 +4,21 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func buildFallbackTLSConfig(u *url.URL, insecureFlag bool) *tls.Config {
+	q := u.Query()
+	insecure := insecureFlag || q.Get("insecure") == "1" || q.Get("skip_verify") == "1"
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: insecure,
+	}
+}
 
 type WSSTunnel struct {
 	conn   *websocket.Conn
@@ -19,22 +29,27 @@ type WSSTunnel struct {
 	mu     sync.Mutex
 }
 
-func StartWSSTunnel(h2FallbackURL, authToken string, onRx func([]byte)) (*WSSTunnel, error) {
-	u, err := url.Parse(h2FallbackURL)
+func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func([]byte)) (*WSSTunnel, error) {
+	u, err := url.Parse(strings.TrimSpace(h2FallbackURL))
 	if err != nil {
 		return nil, err
 	}
+	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
 	if u.Scheme == "https" {
 		u.Scheme = "wss"
 	} else if u.Scheme == "http" {
 		u.Scheme = "ws"
 	}
 	u.Path = "/tunnel"
-	u.RawQuery = "target=tun"
+	q := u.Query()
+	q.Set("target", "tun")
+	q.Del("insecure")
+	q.Del("skip_verify")
+	u.RawQuery = q.Encode()
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 6 * time.Second,
-		TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS13},
+		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
 	c, _, err := dialer.Dial(u.String(), hdr)

@@ -18,11 +18,24 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
         const val ACTION_STOP = "STOP_VPN"
         private const val CHANNEL_ID = "multivpn_channel"
         private const val NOTIF_ID = 101
+        @Volatile
+        var currentState: String = "DISCONNECTED"
+        @Volatile
+        var currentDetail: String = ""
         var onStateCallback: ((String, String) -> Unit)? = null
+    }
+
+    private fun updateState(state: String, detail: String) {
+        currentState = state
+        currentDetail = detail
+        onStateCallback?.invoke(state, detail)
+        VpnWidgetProvider.updateAllWidgets(applicationContext)
+        VpnTileService.requestRefresh(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureForeground()
+        NetworkAutoMonitor.syncWithConfig(applicationContext)
         when (intent?.action) {
             ACTION_START -> {
                 val nodeJson = intent.getStringExtra("node_json") ?: return START_NOT_STICKY
@@ -62,38 +75,50 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
     }
 
     private fun startVpn(nodeJson: String, whitelistJson: String, clientIp: String, forceMode: Int, pkgWhitelist: List<String>) {
-        val builder = Builder()
-            .setSession("MultiChannelVPN")
-            .setMtu(1380)
-            .addAddress(clientIp, 24)
-            .addRoute("0.0.0.0", 0)
-            .addDnsServer("1.1.1.1")
-
-        try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
-        pkgWhitelist.forEach { pkg ->
-            try { builder.addDisallowedApplication(pkg) } catch (_: Exception) {}
-        }
-
-        val pfd = builder.establish() ?: run {
-            onStateCallback?.invoke("ERROR", "无法建立 TUN 接口")
-            stopVpn()
-            return
-        }
-        // 使用 detachFd() 将 fd 所有权完全移交给 Go 内核，避免 Go os.NewFile 与 Kotlin close() 双重关闭触发 fdsan 崩溃
-        val tunFd = pfd.detachFd()
-        tunInterface = null
-
+        updateState("CONNECTING", "正在探测可用通道...")
         Thread {
+            val preErr = try {
+                Mobile.precheckConnection(nodeJson, forceMode)
+            } catch (e: Exception) {
+                e.message ?: "通道预检异常"
+            }
+            if (!preErr.isNullOrEmpty()) {
+                updateState("ERROR", preErr)
+                stopVpn(emitDisconnected = false)
+                return@Thread
+            }
+
+            val builder = Builder()
+                .setSession("MultiChannelVPN")
+                .setMtu(1380)
+                .addAddress(clientIp, 24)
+                .addRoute("0.0.0.0", 0)
+                .addDnsServer("1.1.1.1")
+
+            try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
+            pkgWhitelist.forEach { pkg ->
+                try { builder.addDisallowedApplication(pkg) } catch (_: Exception) {}
+            }
+
+            val pfd = builder.establish() ?: run {
+                updateState("ERROR", "无法建立 TUN 接口")
+                stopVpn(emitDisconnected = false)
+                return@Thread
+            }
+            // 使用 detachFd() 将 fd 所有权完全移交给 Go 内核，避免 Go os.NewFile 与 Kotlin close() 双重关闭触发 fdsan 崩溃
+            val tunFd = pfd.detachFd()
+            tunInterface = null
+
             try {
                 Mobile.startAndroidVPN(tunFd, nodeJson, whitelistJson, forceMode, this)
             } catch (e: Exception) {
-                onStateCallback?.invoke("ERROR", e.message ?: "启动失败")
-                stopVpn()
+                updateState("ERROR", e.message ?: "启动失败")
+                stopVpn(emitDisconnected = false)
             }
         }.start()
     }
 
-    private fun stopVpn() {
+    private fun stopVpn(emitDisconnected: Boolean = true) {
         Thread {
             try {
                 Mobile.stopVPN()
@@ -102,7 +127,9 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
                 tunInterface?.close()
             } catch (_: Exception) {}
             tunInterface = null
-            onStateCallback?.invoke("DISCONNECTED", "")
+            if (emitDisconnected) {
+                updateState("DISCONNECTED", "")
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } else {
@@ -121,6 +148,6 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
     }
 
     override fun protectSocket(fd: Int): Boolean = protect(fd)
-    override fun onStateChanged(state: String, detail: String) { onStateCallback?.invoke(state, detail) }
+    override fun onStateChanged(state: String, detail: String) { updateState(state, detail) }
     override fun writePacketToTUN(pkt: ByteArray?) {}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"runtime/debug"
 	"sync"
+	"syscall"
 	"time"
 
 	"multi-vpn/core"
@@ -69,6 +70,12 @@ func ClearLogs()                             { core.ClearLogs() }
 func GetDeviceNetworkInfoJSON() string       { return core.GetDeviceNetworkInfoJSON() }
 func RankNodesJSON(nodesJSON string) string  { return core.RankNodesJSON(nodesJSON) }
 func ResetPenalties()                        { core.ResetNodePenalties() }
+func EncryptShareConfig(apiURL, token string, ttlSeconds int64) string {
+	return core.EncryptShareConfigJSON(apiURL, token, ttlSeconds)
+}
+func DecryptShareConfig(cipherText string) string {
+	return core.DecryptShareConfigJSON(cipherText)
+}
 
 func StopVPN() {
 	mu.Lock()
@@ -89,17 +96,48 @@ func StopVPN() {
 	}
 }
 
+func PrecheckConnection(nodeJSON string, forceMode int32) string {
+	var node core.NodeConfig
+	if err := json.Unmarshal([]byte(nodeJSON), &node); err != nil {
+		return "节点 JSON 解析失败: " + err.Error()
+	}
+	force := core.ForceMode(forceMode)
+	if force == core.ForceWireGuard && node.ClientPrivKey == "" {
+		return "client_privkey 为空，无法发起 WireGuard 握手"
+	}
+	ctx, c := context.WithTimeout(context.Background(), 6*time.Second)
+	defer c()
+	mgr := core.NewTunnelManager(node, nil, force)
+	mode, err := mgr.ConnectWithFallback(ctx)
+	if err != nil {
+		core.ApplyNodePenalty(node.ID, 30)
+		return err.Error()
+	}
+	if mode == core.ModeWireGuard && node.ClientPrivKey == "" {
+		return "client_privkey 为空，无法发起 WireGuard 握手"
+	}
+	return ""
+}
+
+func closeRawFd(fd int) {
+	if fd >= 0 {
+		_ = syscall.Close(fd)
+	}
+}
+
 func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.ForceMode, bridge PlatformBridge) error {
 	// 先无死锁停止旧实例
 	StopVPN()
 
 	var node core.NodeConfig
 	if err := json.Unmarshal([]byte(nodeJSON), &node); err != nil {
+		closeRawFd(tunFd)
 		bridge.OnStateChanged("ERROR", "节点 JSON 解析失败: "+err.Error())
 		return err
 	}
 	var wl core.WhitelistConfig
 	if err := json.Unmarshal([]byte(whitelistJSON), &wl); err != nil {
+		closeRawFd(tunFd)
 		bridge.OnStateChanged("ERROR", "白名单 JSON 解析失败: "+err.Error())
 		return err
 	}
@@ -123,12 +161,14 @@ func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.Fo
 	if err != nil {
 		core.ApplyNodePenalty(node.ID, 30)
 		c()
+		closeRawFd(tunFd)
 		bridge.OnStateChanged("ERROR", err.Error())
 		return err
 	}
 	core.ApplyNodePenalty(node.ID, -5)
 	if ctx.Err() != nil {
 		mgr.Close()
+		closeRawFd(tunFd)
 		return ctx.Err()
 	}
 

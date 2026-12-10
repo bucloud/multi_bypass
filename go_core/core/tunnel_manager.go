@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,7 @@ type NodeConfig struct {
 	ClientPrivKey string   `json:"client_privkey"`
 	ClientIP      string   `json:"client_ip"`
 	H2Fallback    string   `json:"h2_fallback"`
+	H2Insecure    bool     `json:"h2_insecure"`
 	AuthToken     string   `json:"auth_token"`
 	Priority      int      `json:"priority"`
 	Weight        int      `json:"weight"`
@@ -81,7 +83,7 @@ type TunnelManager struct {
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
 	tr := &http2.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return &TunnelManager{
 		node:       node,
@@ -129,7 +131,7 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		return nil
 	}
 	if m.activeMode == ModeHTTP2Fallback {
-		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, onRx)
+		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure, onRx)
 		if err != nil {
 			Logf("[mgr] StartWSSTunnel 失败: %v", err)
 			return err
@@ -259,15 +261,17 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 }
 
 func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
-	if m.node.H2Fallback == "" {
+	raw := strings.TrimSpace(m.node.H2Fallback)
+	if raw == "" {
 		return errors.New("未配置兜底地址")
 	}
 
-	u, err := url.Parse(m.node.H2Fallback)
+	u, err := url.Parse(raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("兜底地址格式错误: %w", err)
 	}
 
+	tlsCfg := buildFallbackTLSConfig(u, m.node.H2Insecure)
 	wsURL := *u
 	if wsURL.Scheme == "https" {
 		wsURL.Scheme = "wss"
@@ -275,25 +279,42 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		wsURL.Scheme = "ws"
 	}
 	wsURL.Path = "/tunnel"
-	wsURL.RawQuery = "target=probe"
+	q := wsURL.Query()
+	q.Set("target", "probe")
+	q.Del("insecure")
+	q.Del("skip_verify")
+	wsURL.RawQuery = q.Encode()
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
-		TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS13},
+		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + m.node.AuthToken}}
-	if conn, _, wsErr := dialer.DialContext(ctx, wsURL.String(), hdr); wsErr == nil {
+	conn, _, wsErr := dialer.DialContext(ctx, wsURL.String(), hdr)
+	if wsErr == nil {
 		_ = conn.Close()
 		return nil
+	}
+	Logf("[probe] WSS 探测失败 (%s): %v", wsURL.String(), wsErr)
+	if strings.Contains(wsErr.Error(), "x509:") {
+		return fmt.Errorf("TLS证书校验失败(%v)，请在配置页开启「跳过兜底 TLS 证书校验」", wsErr)
 	}
 
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 
+	h2Client := m.h2Client
+	if tlsCfg.InsecureSkipVerify {
+		h2Client = &http.Client{
+			Transport: &http2.Transport{TLSClientConfig: tlsCfg},
+			Timeout:   8 * time.Second,
+		}
+	}
+
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "127.0.0.1:80"},
+		URL:    &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "1.1.1.1:443"},
 		Header: http.Header{
 			"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
 		},
@@ -301,14 +322,14 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	}
 	req = req.WithContext(ctx)
 
-	resp, err := m.h2Client.Do(req)
+	resp, err := h2Client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("WSS失败(%v)且CONNECT失败(%v)", wsErr, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("兜底代理返回异常状态码: %d", resp.StatusCode)
+		return fmt.Errorf("WSS失败(%v)，CONNECT返回状态码 %d", wsErr, resp.StatusCode)
 	}
 	return nil
 }

@@ -38,7 +38,6 @@ class _HomePageState extends State<HomePage> {
 
   final _cfUrlCtrl = TextEditingController(text: 'https://nodes.example.com');
   final _apiTokenCtrl = TextEditingController(text: 'demo-secret');
-  final _ghTokenCtrl = TextEditingController();
   final _h2OverrideCtrl = TextEditingController();
   final _h2TokenOverrideCtrl = TextEditingController();
 
@@ -49,9 +48,19 @@ class _HomePageState extends State<HomePage> {
   final _cidrCtrl = TextEditingController(text: '10.0.0.0/8,192.168.0.0/16');
   final _domainCtrl = TextEditingController(text: 'local,lan');
   final _dnsRewriteCtrl = TextEditingController(text: 'ads.example.com=0.0.0.0');
+  final _trustedSsidCtrl = TextEditingController();
+  bool _autoRuleEnabled = false;
+  bool _autoOnCellular = true;
+  String _autoWifiPolicy = 'whitelist_bypass';
+  bool _hasLocationPerm = false;
+  bool _isSealedApi = false;
+  int _sealedApiExp = 0;
+  String _apiHealthText = '未检测';
+  bool? _apiHealthOk;
 
   int _tabIndex = 0;
   bool _useManualNode = false;
+  bool _h2Insecure = false;
   String _deviceId = '';
   String _status = 'DISCONNECTED';
   String _detail = '';
@@ -128,7 +137,6 @@ class _HomePageState extends State<HomePage> {
       _deviceId = devId!;
       _cfUrlCtrl.text = prefs.getString('cf_url') ?? _cfUrlCtrl.text;
       _apiTokenCtrl.text = prefs.getString('api_token') ?? _apiTokenCtrl.text;
-      _ghTokenCtrl.text = prefs.getString('gh_token') ?? '';
       _h2OverrideCtrl.text = prefs.getString('h2_override') ?? '';
       _h2TokenOverrideCtrl.text = prefs.getString('h2_token_override') ?? '';
       _manualWgEndpointCtrl.text = prefs.getString('manual_wg_ep') ?? _manualWgEndpointCtrl.text;
@@ -138,6 +146,13 @@ class _HomePageState extends State<HomePage> {
       _domainCtrl.text = prefs.getString('domains') ?? _domainCtrl.text;
       _dnsRewriteCtrl.text = prefs.getString('dns_rewrites') ?? _dnsRewriteCtrl.text;
       _useManualNode = prefs.getBool('use_manual') ?? false;
+      _h2Insecure = prefs.getBool('h2_insecure') ?? false;
+      _autoRuleEnabled = prefs.getBool('auto_rule_enabled') ?? false;
+      _autoOnCellular = prefs.getBool('auto_on_cellular') ?? true;
+      _autoWifiPolicy = prefs.getString('auto_wifi_policy') ?? 'whitelist_bypass';
+      _trustedSsidCtrl.text = prefs.getString('auto_trusted_ssids') ?? '';
+      _isSealedApi = prefs.getBool('is_sealed_api') ?? false;
+      _sealedApiExp = prefs.getInt('sealed_api_exp') ?? 0;
       final rawPrefs = prefs.getString('node_prefs_json');
       if (rawPrefs != null && rawPrefs.isNotEmpty) {
         try {
@@ -146,13 +161,22 @@ class _HomePageState extends State<HomePage> {
         } catch (_) {}
       }
     });
+    await _engine.setAutoNetworkConfig(
+      enabled: _autoRuleEnabled,
+      onCellular: _autoOnCellular,
+      wifiPolicy: _autoWifiPolicy,
+      trustedSsids: _trustedSsidCtrl.text.trim(),
+    );
+    final autoInfo = await _engine.getAutoNetworkConfig();
+    if (mounted) {
+      setState(() => _hasLocationPerm = autoInfo['has_location_perm'] == true);
+    }
   }
 
   Future<void> _saveConfig() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('cf_url', _cfUrlCtrl.text.trim());
     await prefs.setString('api_token', _apiTokenCtrl.text.trim());
-    await prefs.setString('gh_token', _ghTokenCtrl.text.trim());
     await prefs.setString('h2_override', _h2OverrideCtrl.text.trim());
     await prefs.setString('h2_token_override', _h2TokenOverrideCtrl.text.trim());
     await prefs.setString('manual_wg_ep', _manualWgEndpointCtrl.text.trim());
@@ -162,6 +186,19 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('domains', _domainCtrl.text.trim());
     await prefs.setString('dns_rewrites', _dnsRewriteCtrl.text.trim());
     await prefs.setBool('use_manual', _useManualNode);
+    await prefs.setBool('h2_insecure', _h2Insecure);
+    await prefs.setBool('auto_rule_enabled', _autoRuleEnabled);
+    await prefs.setBool('auto_on_cellular', _autoOnCellular);
+    await prefs.setString('auto_wifi_policy', _autoWifiPolicy);
+    await prefs.setString('auto_trusted_ssids', _trustedSsidCtrl.text.trim());
+    await prefs.setBool('is_sealed_api', _isSealedApi);
+    await prefs.setInt('sealed_api_exp', _sealedApiExp);
+    await _engine.setAutoNetworkConfig(
+      enabled: _autoRuleEnabled,
+      onCellular: _autoOnCellular,
+      wifiPolicy: _autoWifiPolicy,
+      trustedSsids: _trustedSsidCtrl.text.trim(),
+    );
     if (_selectedNode != null) {
       final id = (_selectedNode!['id'] ?? 'sg_01').toString();
       _nodePrefs[id] = {
@@ -199,6 +236,7 @@ class _HomePageState extends State<HomePage> {
     if (_h2TokenOverrideCtrl.text.trim().isNotEmpty) {
       node['auth_token'] = _h2TokenOverrideCtrl.text.trim();
     }
+    node['h2_insecure'] = _h2Insecure || (node['h2_insecure'] == true);
     final nid = (node['id'] ?? '').toString();
     final ov = _nodePrefs[nid];
     node['priority'] = ov?['priority'] ?? node['priority'] ?? 100;
@@ -208,7 +246,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadNodes() async {
-    _addAppLog('正在拉取节点: ${_cfUrlCtrl.text.trim()}');
+    if (_isSealedApi && _sealedApiExp > 0 && DateTime.now().millisecondsSinceEpoch ~/ 1000 > _sealedApiExp) {
+      setState(() {
+        _apiHealthOk = false;
+        _apiHealthText = '无效（分享密文已过期）';
+      });
+      _addAppLog('分享密文已过期，拒绝拉取节点');
+      return;
+    }
+    _addAppLog(_isSealedApi ? '正在拉取节点 (已隐藏密文 API)' : '正在拉取节点: ${_cfUrlCtrl.text.trim()}');
     try {
       var list = await _engine.fetchNodes(_cfUrlCtrl.text.trim(), _apiTokenCtrl.text.trim());
       for (final n in list) {
@@ -221,6 +267,8 @@ class _HomePageState extends State<HomePage> {
       list = await _engine.rankNodes(list);
       _addAppLog('拉取成功，共 ${list.length} 个节点（已按优先级/权重/惩罚值排序）');
       setState(() {
+        _apiHealthOk = true;
+        _apiHealthText = '有效 (${list.length} 个可用节点)';
         _nodes = list;
         if (list.isNotEmpty) {
           _selectedNode = list.first;
@@ -232,6 +280,12 @@ class _HomePageState extends State<HomePage> {
         }
       });
     } catch (e) {
+      if (mounted) {
+        setState(() {
+          _apiHealthOk = false;
+          _apiHealthText = '无效 ($e)';
+        });
+      }
       _addAppLog('拉取节点失败: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
@@ -263,7 +317,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _checkUpdate({bool silent = false}) async {
     try {
-      final token = _ghTokenCtrl.text.trim().isNotEmpty ? _ghTokenCtrl.text.trim() : _hardcodedGhToken;
+      final token = _hardcodedGhToken;
       final rel = await _engine.checkGithubUpdate(
         repo: _hardcodedRepo,
         githubToken: token,
@@ -320,7 +374,7 @@ class _HomePageState extends State<HomePage> {
                 onPressed: () async {
                   setDlgState(() => downloading = true);
                   try {
-                    final token = _ghTokenCtrl.text.trim().isNotEmpty ? _ghTokenCtrl.text.trim() : _hardcodedGhToken;
+                    final token = _hardcodedGhToken;
                     await _engine.downloadAndInstallApk(
                       rel['apk_url'],
                       (p) => setDlgState(() => progress = p),
@@ -567,6 +621,196 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _fillCurrentWifiSsid() async {
+    final info = await _engine.getCurrentWifiSsid();
+    final hasPerm = info['has_perm'] == true;
+    final ssid = (info['ssid'] ?? '').toString().trim();
+    if (mounted) setState(() => _hasLocationPerm = hasPerm);
+    if (!hasPerm) {
+      await _engine.requestLocationPermission();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('请先授予定位权限（Android 读取 Wi-Fi SSID 需要该权限）后再点击填入')),
+        );
+      }
+      return;
+    }
+    if (ssid.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前未连接 Wi-Fi 或系统定位总开关未打开')),
+        );
+      }
+      return;
+    }
+    final existing = _trustedSsidCtrl.text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (!existing.any((e) => e.toLowerCase() == ssid.toLowerCase())) {
+      existing.add(ssid);
+      setState(() => _trustedSsidCtrl.text = existing.join(', '));
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已添加当前 Wi-Fi: $ssid')));
+    }
+  }
+
+  String _fmtEpoch(int sec) {
+    if (sec <= 0) return '长期';
+    final dt = DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
+    String p(int v) => v.toString().padLeft(2, '0');
+    return '${dt.year}-${p(dt.month)}-${p(dt.day)} ${p(dt.hour)}:${p(dt.minute)}';
+  }
+
+  Future<void> _showExportShareDialog() async {
+    if (_isSealedApi) return;
+    final url = _cfUrlCtrl.text.trim();
+    final token = _apiTokenCtrl.text.trim();
+    if (!url.startsWith('http')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先填写有效的 API 地址')));
+      return;
+    }
+    int ttlSec = 86400 * 7;
+    String generated = '';
+    int exp = 0;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('生成加密分享密文'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('接收方导入后将隐藏 API 地址与 Token，仅显示服务器有效性。', style: TextStyle(fontSize: 12)),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<int>(
+                value: ttlSec,
+                decoration: const InputDecoration(labelText: '密文有效期'),
+                items: const [
+                  DropdownMenuItem(value: 3600, child: Text('1 小时')),
+                  DropdownMenuItem(value: 86400, child: Text('24 小时')),
+                  DropdownMenuItem(value: 86400 * 7, child: Text('7 天')),
+                  DropdownMenuItem(value: 86400 * 30, child: Text('30 天')),
+                  DropdownMenuItem(value: 0, child: Text('长期有效')),
+                ],
+                onChanged: (v) => setDlg(() => ttlSec = v ?? 86400 * 7),
+              ),
+              if (generated.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('有效期至: ${_fmtEpoch(exp)}', style: const TextStyle(fontSize: 12, color: Colors.green)),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.black12,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: SelectableText(generated, style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+            if (generated.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: generated));
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已复制分享密文')));
+                },
+                icon: const Icon(Icons.copy),
+                label: const Text('复制'),
+              ),
+            FilledButton(
+              onPressed: () async {
+                final res = await _engine.encryptShareConfig(url, token, ttlSec);
+                if (res['ok'] == true) {
+                  setDlg(() {
+                    generated = (res['cipher'] ?? '').toString();
+                    exp = (res['exp'] as num?)?.toInt() ?? 0;
+                  });
+                } else if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${res['error']}')));
+                }
+              },
+              child: const Text('生成密文'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showImportShareDialog() async {
+    final cipherCtrl = TextEditingController();
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('导入加密分享密文'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('导入后将自动隐藏 API 地址与 Token，仅展示 API Server 是否有效。', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: cipherCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: '粘贴分享密文 (mcvpn1:...)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+            onPressed: () async {
+              final res = await _engine.decryptShareConfig(cipherCtrl.text.trim());
+              if (res['ok'] != true) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${res['error'] ?? '密文无效'}')));
+                }
+                return;
+              }
+              setState(() {
+                _cfUrlCtrl.text = (res['url'] ?? '').toString();
+                _apiTokenCtrl.text = (res['token'] ?? '').toString();
+                _isSealedApi = true;
+                _sealedApiExp = (res['exp'] as num?)?.toInt() ?? 0;
+                _apiHealthOk = null;
+                _apiHealthText = '检测中...';
+              });
+              await _saveConfig();
+              if (ctx.mounted) Navigator.pop(ctx);
+              await _loadNodes();
+            },
+            child: const Text('导入并验证'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _clearSealedApiConfig() async {
+    setState(() {
+      _isSealedApi = false;
+      _sealedApiExp = 0;
+      _cfUrlCtrl.text = '';
+      _apiTokenCtrl.text = '';
+      _nodes = [];
+      _selectedNode = null;
+      _apiHealthOk = null;
+      _apiHealthText = '未配置';
+    });
+    await _saveConfig();
+  }
+
   // 2. 配置页
   Widget _buildConfigPage() {
     return ListView(
@@ -578,16 +822,100 @@ class _HomePageState extends State<HomePage> {
           onChanged: (v) => setState(() => _useManualNode = v),
         ),
         if (!_useManualNode) ...[
-          TextField(
-            controller: _cfUrlCtrl,
-            decoration: InputDecoration(
-              labelText: 'Cloudflare API 地址',
-              suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes),
+          if (_isSealedApi) ...[
+            Card(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.lock, size: 18),
+                        const SizedBox(width: 6),
+                        Text('已导入加密分享配置（地址与 Token 已隐藏）', style: Theme.of(context).textTheme.titleSmall),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(
+                          _apiHealthOk == true ? Icons.check_circle : (_apiHealthOk == false ? Icons.error : Icons.help_outline),
+                          size: 16,
+                          color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.orange),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(child: Text('API Server 状态: $_apiHealthText')),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text('密文有效期至: ${_fmtEpoch(_sealedApiExp)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _loadNodes,
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('检测有效性'),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton.icon(
+                          onPressed: _clearSealedApiConfig,
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          label: const Text('清除密文配置'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API 访问 Token')),
-          const SizedBox(height: 12),
+            const SizedBox(height: 12),
+          ] else ...[
+            TextField(
+              controller: _cfUrlCtrl,
+              decoration: InputDecoration(
+                labelText: 'Cloudflare API 地址',
+                suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API 访问 Token')),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(
+                  _apiHealthOk == true ? Icons.check_circle : (_apiHealthOk == false ? Icons.error : Icons.info_outline),
+                  size: 15,
+                  color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.grey),
+                ),
+                const SizedBox(width: 4),
+                Expanded(child: Text('API Server: $_apiHealthText', style: const TextStyle(fontSize: 12))),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _showExportShareDialog,
+                    icon: const Icon(Icons.share, size: 16),
+                    label: const Text('生成加密分享'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _showImportShareDialog,
+                    icon: const Icon(Icons.key, size: 16),
+                    label: const Text('导入分享密文'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
           DropdownButtonFormField(
             value: _selectedNode,
             decoration: const InputDecoration(labelText: '选择下发节点（按综合得分排序）'),
@@ -633,6 +961,13 @@ class _HomePageState extends State<HomePage> {
         TextField(controller: _h2OverrideCtrl, decoration: const InputDecoration(labelText: 'WSS / HTTP2 兜底 Server 地址（留空用节点默认）')),
         const SizedBox(height: 8),
         TextField(controller: _h2TokenOverrideCtrl, decoration: const InputDecoration(labelText: '兜底 Server Auth Token（留空用节点默认）')),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('跳过兜底 TLS 证书校验'),
+          subtitle: const Text('使用 IP 直连或自签证书的 HTTPS 兜底时开启'),
+          value: _h2Insecure,
+          onChanged: (v) => setState(() => _h2Insecure = v),
+        ),
         const SizedBox(height: 12),
         DropdownButtonFormField<int>(
           value: _forceMode,
@@ -651,14 +986,81 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 12),
         TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写规则（域名=IP，逗号分隔）')),
         const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('网络环境自动切换 & 桌面小组件', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('启用基于网络环境自动启停 VPN'),
+                  subtitle: const Text('后台监听 Wi-Fi / 蜂窝网络切换（需先手动连接过一次节点）'),
+                  value: _autoRuleEnabled,
+                  onChanged: (v) => setState(() => _autoRuleEnabled = v),
+                ),
+                if (_autoRuleEnabled) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('蜂窝移动网络 (4G/5G) 时自动开启'),
+                    value: _autoOnCellular,
+                    onChanged: (v) => setState(() => _autoOnCellular = v),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    value: _autoWifiPolicy,
+                    decoration: const InputDecoration(labelText: 'Wi-Fi 触发策略'),
+                    items: const [
+                      DropdownMenuItem(value: 'whitelist_bypass', child: Text('陌生 Wi-Fi 自动开启，白名单 Wi-Fi 自动断开')),
+                      DropdownMenuItem(value: 'whitelist_connect', child: Text('仅在白名单 Wi-Fi 时自动开启')),
+                      DropdownMenuItem(value: 'ignore', child: Text('忽略 Wi-Fi，仅按蜂窝规则判断')),
+                    ],
+                    onChanged: (v) => setState(() => _autoWifiPolicy = v ?? 'whitelist_bypass'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _trustedSsidCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Wi-Fi SSID 白名单（逗号分隔）',
+                      hintText: '例如: Home_5G, Office_WiFi',
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.wifi_find),
+                        tooltip: '填入当前 Wi-Fi SSID',
+                        onPressed: _fillCurrentWifiSsid,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await _engine.requestLocationPermission();
+                          final info = await _engine.getCurrentWifiSsid();
+                          if (mounted) {
+                            setState(() => _hasLocationPerm = info['has_perm'] == true);
+                          }
+                        },
+                        icon: Icon(_hasLocationPerm ? Icons.check_circle : Icons.location_on),
+                        label: Text(_hasLocationPerm ? '位置权限已授权' : '授权位置权限（读 SSID 必需）'),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 6),
+                const Text(
+                  '桌面小组件：长按手机桌面空白处 -> 添加「MultiChannel VPN」小组件，即可不进 App 一键启停。',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         FilledButton.icon(onPressed: _saveConfig, icon: const Icon(Icons.save), label: const Text('保存配置到本地')),
         const SizedBox(height: 12),
-        TextField(
-          controller: _ghTokenCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'GitHub 只读更新 Token（私有仓库必填，留空按公开）'),
-        ),
-        const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () => _checkUpdate(silent: false),
           icon: const Icon(Icons.system_update_alt),

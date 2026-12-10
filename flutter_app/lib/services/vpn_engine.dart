@@ -72,6 +72,20 @@ class VpnEngine {
     await _method.invokeMethod('resetPenalties');
   }
 
+  Future<Map<String, dynamic>> encryptShareConfig(String apiUrl, String token, int ttlSeconds) async {
+    final raw = await _method.invokeMethod<String>('encryptShareConfig', {
+      'api_url': apiUrl,
+      'token': token,
+      'ttl_seconds': ttlSeconds,
+    });
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> decryptShareConfig(String cipher) async {
+    final raw = await _method.invokeMethod<String>('decryptShareConfig', cipher);
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
   Future<void> connect({
     required Map<String, dynamic> node,
     required List<String> whitelistCidrs,
@@ -100,6 +114,46 @@ class VpnEngine {
     await _method.invokeMethod('stop');
   }
 
+  Future<void> setAutoNetworkConfig({
+    required bool enabled,
+    required bool onCellular,
+    required String wifiPolicy,
+    required String trustedSsids,
+  }) async {
+    try {
+      await _method.invokeMethod('setAutoNetworkConfig', {
+        'enabled': enabled,
+        'on_cellular': onCellular,
+        'wifi_policy': wifiPolicy,
+        'trusted_ssids': trustedSsids,
+      });
+    } catch (_) {}
+  }
+
+  Future<Map<String, dynamic>> getAutoNetworkConfig() async {
+    try {
+      final res = await _method.invokeMethod<Map>('getAutoNetworkConfig');
+      return Map<String, dynamic>.from(res ?? {});
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<Map<String, dynamic>> getCurrentWifiSsid() async {
+    try {
+      final res = await _method.invokeMethod<Map>('getCurrentWifiSsid');
+      return Map<String, dynamic>.from(res ?? {});
+    } catch (_) {
+      return {'has_perm': false, 'ssid': ''};
+    }
+  }
+
+  Future<void> requestLocationPermission() async {
+    try {
+      await _method.invokeMethod('requestLocationPermission');
+    } catch (_) {}
+  }
+
   Future<Map<String, dynamic>> getAppVersion() async {
     try {
       final res = await _method.invokeMethod<Map>('getAppVersion');
@@ -120,14 +174,32 @@ class VpnEngine {
     if (githubToken != null && githubToken.trim().isNotEmpty) {
       headers['Authorization'] = 'Bearer ${githubToken.trim()}';
     }
-    final resp = await http.get(
+    var resp = await http.get(
       Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
       headers: headers,
     );
-    if (resp.statusCode != 200) {
+    Map<String, dynamic> data;
+    if (resp.statusCode == 404) {
+      final listResp = await http.get(
+        Uri.parse('https://api.github.com/repos/$repo/releases?per_page=1'),
+        headers: headers,
+      );
+      if (listResp.statusCode == 404) {
+        throw Exception('仓库或 Token 无权访问 (404)，请确认 Token 已授权 $repo 的 Contents:Read-only');
+      }
+      if (listResp.statusCode != 200) {
+        throw Exception('检查更新失败: HTTP ${listResp.statusCode}');
+      }
+      final arr = jsonDecode(listResp.body) as List;
+      if (arr.isEmpty) {
+        throw Exception('仓库暂无已发布的 Release（请先推送 v* Tag 触发 release.yml）');
+      }
+      data = Map<String, dynamic>.from(arr.first as Map);
+    } else if (resp.statusCode != 200) {
       throw Exception('检查更新失败: HTTP ${resp.statusCode}');
+    } else {
+      data = jsonDecode(resp.body) as Map<String, dynamic>;
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
     final tag = (data['tag_name'] ?? '').toString();
     final assets = (data['assets'] as List?) ?? [];
     String? apkUrl;
