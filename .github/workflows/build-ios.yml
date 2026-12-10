@@ -1,5 +1,8 @@
 name: Build iOS (Unsigned)
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
   push:
@@ -44,6 +47,8 @@ jobs:
           BASE_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           BRANCH_TAIL=$(echo "${GITHUB_REF_NAME}" | sed 's/[^a-zA-Z0-9]/-/g')
           VER_NAME="${BASE_VER}-${BRANCH_TAIL}.${GITHUB_RUN_NUMBER}"
+          echo "BRANCH_TAIL=${BRANCH_TAIL}" >> $GITHUB_ENV
+          echo "VER_NAME=${VER_NAME}" >> $GITHUB_ENV
           flutter build ios --config-only --release --no-codesign --build-name="${VER_NAME}" --build-number="${GITHUB_RUN_NUMBER}"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos \
             -derivedDataPath build/ios_derived \
@@ -57,5 +62,14 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-unsigned-ipa
+          name: ios-${{ env.BRANCH_TAIL }}-unsigned-ipa
           path: flutter_app/build/ios/MultiChannelVPN-*-unsigned.ipa
+
+      - name: Publish iOS branch pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: branch-${{ env.BRANCH_TAIL }}
+          name: v${{ env.VER_NAME }}
+          prerelease: true
+          make_latest: false
+          files: flutter_app/build/ios/MultiChannelVPN-*-unsigned.ipa

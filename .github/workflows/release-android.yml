@@ -1,4 +1,4 @@
-name: Release Multi-Channel VPN
+name: Release Android
 
 permissions:
   contents: write
@@ -58,12 +58,15 @@ jobs:
           [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
           cd flutter_app
           flutter pub get
-          VER_NAME="${GITHUB_REF_NAME#v}"
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then VER_NAME="1.0.${GITHUB_RUN_NUMBER}"; fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VER_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VER_NAME=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          fi
           flutter build apk --release --target-platform android-arm64 --build-name="$VER_NAME" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
           cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk"
 
-      - name: Publish GitHub Release
+      - name: Publish Android to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:

@@ -1,0 +1,63 @@
+name: Release iOS
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.0'
+
+      - name: Build VpnCore.xcframework
+        run: |
+          cd go_core
+          go mod tidy
+          go get -tool golang.org/x/mobile/cmd/gobind 2>/dev/null || go get golang.org/x/mobile/bind
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          mkdir -p ../flutter_app/ios/Frameworks
+          gomobile bind -v -target=ios,iossimulator -iosversion=15.0 -ldflags="-s -w" \
+            -o ../flutter_app/ios/Frameworks/VpnCore.xcframework ./mobile
+
+      - name: Build Release IPA (Unsigned)
+        run: |
+          flutter create --platforms=ios --org com.example --project-name multi_vpn /tmp/skel_ios
+          cp -rn /tmp/skel_ios/ios/* flutter_app/ios/ 2>/dev/null || true
+          cd flutter_app
+          flutter pub get
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VER_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VER_NAME=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          fi
+          flutter build ios --config-only --release --no-codesign --build-name="${VER_NAME}" --build-number="${GITHUB_RUN_NUMBER}"
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos \
+            -derivedDataPath build/ios_derived \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            FRAMEWORK_SEARCH_PATHS='$(inherited) "$(SRCROOT)/Frameworks/VpnCore.xcframework/ios-arm64"' \
+            OTHER_LDFLAGS='$(inherited) -framework VpnCore' \
+            build
+          mkdir -p build/ios/Payload
+          cp -r build/ios_derived/Build/Products/Release-iphoneos/Runner.app build/ios/Payload/
+          (cd build/ios && zip -qr "MultiChannelVPN-${VER_NAME}-unsigned.ipa" Payload)
+
+      - name: Publish iOS to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: flutter_app/build/ios/MultiChannelVPN-*-unsigned.ipa
+          generate_release_notes: true
