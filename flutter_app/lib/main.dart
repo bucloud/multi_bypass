@@ -29,7 +29,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const String _hardcodedRepo = 'buweb/multi_bypass';
+  static const String _hardcodedRepo = 'bucloud/multi_bypass';
   static const String _envGhToken = String.fromEnvironment('GH_UPDATE_TOKEN', defaultValue: '');
   static String get _hardcodedGhToken => _envGhToken.isNotEmpty
       ? _envGhToken
@@ -353,7 +353,7 @@ class _HomePageState extends State<HomePage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('仓库: buweb/multi_bypass'),
+              Text('仓库: bucloud/multi_bypass'),
               Text('当前版本: v$_appVersion (Build $_appBuild)'),
               const SizedBox(height: 8),
               if ((rel['notes'] ?? '').toString().isNotEmpty)
@@ -503,7 +503,7 @@ class _HomePageState extends State<HomePage> {
             child: ListTile(
               leading: const Icon(Icons.system_update),
               title: Text('发现新版本 ${_pendingUpdate!['tag']}'),
-              subtitle: Text('当前 v$_appVersion (buweb/multi_bypass)'),
+              subtitle: Text('当前 v$_appVersion (bucloud/multi_bypass)'),
               trailing: FilledButton(
                 onPressed: () => _showUpdateDialog(_pendingUpdate!),
                 child: const Text('升级'),

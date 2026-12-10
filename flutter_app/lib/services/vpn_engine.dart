@@ -164,7 +164,7 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>?> checkGithubUpdate({
-    String repo = 'buweb/multi_bypass',
+    String repo = 'bucloud/multi_bypass',
     String? githubToken,
   }) async {
     final headers = <String, String>{
