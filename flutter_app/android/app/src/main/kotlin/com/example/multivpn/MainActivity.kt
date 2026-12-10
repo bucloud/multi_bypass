@@ -189,7 +189,15 @@ class MainActivity : FlutterActivity() {
                             result.error("NEED_PERM", "请先开启“允许安装未知应用”权限后重试", null)
                             return@setMethodCallHandler
                         }
-                        val file = File(path)
+                        val srcFile = File(path)
+                        val file = if (srcFile.canonicalPath.startsWith(cacheDir.canonicalPath)) {
+                            srcFile
+                        } else {
+                            File(cacheDir, "multivpn_update.apk").also { dst ->
+                                srcFile.copyTo(dst, overwrite = true)
+                                srcFile.delete()
+                            }
+                        }
                         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(uri, "application/vnd.android.package-archive")
