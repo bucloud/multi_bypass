@@ -2,6 +2,7 @@ package core
 
 import (
 	"crypto/tls"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,15 +22,19 @@ func buildFallbackTLSConfig(u *url.URL, insecureFlag bool) *tls.Config {
 }
 
 type WSSTunnel struct {
-	conn   *websocket.Conn
-	txChan chan []byte
-	done   chan struct{}
-	once   sync.Once
-	closed bool
-	mu     sync.Mutex
+	conn      *websocket.Conn
+	udpConn   net.PacketConn
+	localAddr string
+	peerMu    sync.RWMutex
+	peerAddr  net.Addr
+	txChan    chan []byte
+	done      chan struct{}
+	once      sync.Once
+	closed    bool
+	mu        sync.Mutex
 }
 
-func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func([]byte)) (*WSSTunnel, error) {
+func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]byte)) (*WSSTunnel, error) {
 	u, err := url.Parse(strings.TrimSpace(h2FallbackURL))
 	if err != nil {
 		return nil, err
@@ -42,7 +47,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 	}
 	u.Path = "/tunnel"
 	q := u.Query()
-	q.Set("target", "tun")
+	q.Set("target", "wg")
 	q.Del("insecure")
 	q.Del("skip_verify")
 	u.RawQuery = q.Encode()
@@ -50,6 +55,8 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 	dialer := websocket.Dialer{
 		NetDialContext:   SmartDialContext,
 		HandshakeTimeout: 6 * time.Second,
+		ReadBufferSize:   65536,
+		WriteBufferSize:  65536,
 		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
@@ -57,14 +64,49 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 	if err != nil {
 		return nil, err
 	}
-	Logf("[wss] 兜底隧道已连接 -> %s", u.String())
+
+	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	localAddr := udpConn.LocalAddr().String()
+	Logf("[wss] WG-over-WSS 隧道已连接 -> %s (local=%s)", u.String(), localAddr)
 
 	wt := &WSSTunnel{
-		conn:   c,
-		txChan: make(chan []byte, 256),
-		done:   make(chan struct{}),
+		conn:      c,
+		udpConn:   udpConn,
+		localAddr: localAddr,
+		txChan:    make(chan []byte, 2048),
+		done:      make(chan struct{}),
 	}
 
+	// 本地 WireGuard UDP -> WebSocket 发送队列
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := wt.udpConn.ReadFrom(buf)
+			if err != nil {
+				wt.Close()
+				return
+			}
+			if n > 0 {
+				wt.peerMu.Lock()
+				wt.peerAddr = addr
+				wt.peerMu.Unlock()
+				cp := make([]byte, n)
+				copy(cp, buf[:n])
+				select {
+				case wt.txChan <- cp:
+				case <-wt.done:
+					return
+				default:
+				}
+			}
+		}
+	}()
+
+	// WebSocket 发送协程
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -83,6 +125,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 		}
 	}()
 
+	// WebSocket 接收 -> 本地 WireGuard UDP
 	go func() {
 		for {
 			msgType, data, err := wt.conn.ReadMessage()
@@ -91,13 +134,25 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, onRx func
 				wt.Close()
 				return
 			}
-			if msgType == websocket.BinaryMessage && len(data) > 0 && onRx != nil {
-				onRx(data)
+			if msgType == websocket.BinaryMessage && len(data) > 0 {
+				wt.peerMu.RLock()
+				pa := wt.peerAddr
+				wt.peerMu.RUnlock()
+				if pa != nil {
+					_, _ = wt.udpConn.WriteTo(data, pa)
+				}
 			}
 		}
 	}()
 
 	return wt, nil
+}
+
+func (w *WSSTunnel) LocalEndpoint() string {
+	if w == nil {
+		return ""
+	}
+	return w.localAddr
 }
 
 func (w *WSSTunnel) SendPacket(pkt []byte) {
@@ -130,6 +185,9 @@ func (w *WSSTunnel) Close() {
 		w.closed = true
 		w.mu.Unlock()
 		close(w.done)
+		if w.udpConn != nil {
+			_ = w.udpConn.Close()
+		}
 		_ = w.conn.Close()
 	})
 }

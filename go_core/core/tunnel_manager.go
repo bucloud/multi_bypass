@@ -149,13 +149,21 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		return nil
 	}
 	if m.activeMode == ModeHTTP2Fallback {
-		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure, onRx)
+		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure, nil)
 		if err != nil {
 			Logf("[mgr] StartWSSTunnel 失败: %v", err)
 			return err
 		}
+		wg, err := StartWGTunnel(m.node.ClientPrivKey, m.node.WGPublicKey, wt.LocalEndpoint(), onRx)
+		if err != nil {
+			wt.Close()
+			Logf("[mgr] WG-over-WSS 启动失败: %v", err)
+			return err
+		}
 		m.wssTunnel = wt
+		m.wgTunnel = wg
 		m.fastWSS.Store(wt)
+		m.fastWG.Store(wg)
 		m.fastMode.Store(int32(ModeHTTP2Fallback))
 		m.activeEndpoint = m.node.H2Fallback
 		return nil

@@ -18,7 +18,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         ipv4.excludedRoutes = excludedCIDRs.compactMap { parseCIDR($0) }
 
         settings.ipv4Settings = ipv4
-        let ipv6 = NEIPv6Settings(addresses: ["fd00:10:172:96::2"], networkPrefixLengths: [64])
+        var clientIpv6 = "fd00:10:172:96::2"
+        var prefixV6 = 64
+        if let data = nodeJson.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let rawV6 = obj["client_ipv6"] as? String, !rawV6.isEmpty {
+            let parts = rawV6.split(separator: "/")
+            clientIpv6 = String(parts[0])
+            if parts.count == 2, let p = Int(parts[1]) { prefixV6 = p }
+        }
+        let ipv6 = NEIPv6Settings(addresses: [clientIpv6], networkPrefixLengths: [NSNumber(value: prefixV6)])
         ipv6.includedRoutes = [NEIPv6Route.default()]
         settings.ipv6Settings = ipv6
         settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "2606:4700:4700::1111"])
