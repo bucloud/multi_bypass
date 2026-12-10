@@ -32,7 +32,7 @@ jobs:
           export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
           mkdir -p ../flutter_app/android/app/libs
-          gomobile bind -v -target=android/arm64,android/arm -androidapi=24 -ldflags="-s -w" \
+          gomobile bind -v -target=android/arm64 -androidapi=24 -ldflags="-s -w" \
             -o ../flutter_app/android/app/libs/vpn_core.aar ./mobile
 
       - name: Generate Android scaffold & build APK
@@ -41,13 +41,9 @@ jobs:
           cp -r /tmp/skel/android/gradle* /tmp/skel/android/build.gradle* /tmp/skel/android/settings.gradle* flutter_app/android/ 2>/dev/null || true
           cp /tmp/skel/android/app/build.gradle* flutter_app/android/app/
           cp -rn /tmp/skel/android/app/src/main/res flutter_app/android/app/src/main/ 2>/dev/null || true
-
-          # 确保 AndroidManifest.xml 包含 v2 embedding 标记
           if ! grep -q "flutterEmbedding" flutter_app/android/app/src/main/AndroidManifest.xml; then
             sed -i 's|</application>|    <meta-data android:name="flutterEmbedding" android:value="2" />\n    </application>|' flutter_app/android/app/src/main/AndroidManifest.xml
           fi
-
-          # 对齐 namespace / applicationId 与 Kotlin 包名 com.example.multivpn，并引入 vpn_core.aar
           for f in flutter_app/android/app/build.gradle flutter_app/android/app/build.gradle.kts; do
             if [ -f "$f" ]; then
               sed -i 's/com\.example\.multi_vpn/com.example.multivpn/g' "$f"
@@ -56,15 +52,14 @@ jobs:
           done
           [ -f flutter_app/android/app/build.gradle ] && echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
           [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
-
           cd flutter_app
           flutter pub get
-          flutter build apk --debug
+          flutter build apk --release --target-platform android-arm64 --build-name="1.0.${GITHUB_RUN_NUMBER}" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: flutter_app/build/app/outputs/flutter-apk/app-debug.apk
+          name: app-release-arm64-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
 
   build-ios-unsigned:
     runs-on: macos-latest
@@ -77,12 +72,11 @@ jobs:
         with:
           flutter-version: '3.22.0'
 
-      - name: Go mod tidy & build XCFramework
+      - name: Build VpnCore.xcframework
         run: |
           cd go_core
           go mod tidy
-          go get golang.org/x/mobile/bind
-          go install golang.org/x/mobile/cmd/gobind@latest
+          go get -tool golang.org/x/mobile/cmd/gobind 2>/dev/null || go get golang.org/x/mobile/bind
           go install golang.org/x/mobile/cmd/gomobile@latest
           export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
@@ -90,15 +84,24 @@ jobs:
           gomobile bind -v -target=ios,iossimulator -iosversion=15.0 -ldflags="-s -w" \
             -o ../flutter_app/ios/Frameworks/VpnCore.xcframework ./mobile
 
-      - name: Generate iOS scaffold & build unsigned app
+      - name: Generate iOS scaffold & build unsigned IPA
         run: |
-          flutter create --platforms=ios --org com.example --project-name multi_vpn /tmp/skel
-          cp -r /tmp/skel/ios/Runner.xcodeproj /tmp/skel/ios/Podfile* flutter_app/ios/ 2>/dev/null || true
+          flutter create --platforms=ios --org com.example --project-name multi_vpn /tmp/skel_ios
+          cp -rn /tmp/skel_ios/ios/* flutter_app/ios/ 2>/dev/null || true
           cd flutter_app
           flutter pub get
-          flutter build ios --release --no-codesign
+          flutter build ios --config-only --release --no-codesign
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos \
+            -derivedDataPath build/ios_derived \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            FRAMEWORK_SEARCH_PATHS='$(inherited) "$(SRCROOT)/Frameworks/VpnCore.xcframework/ios-arm64"' \
+            OTHER_LDFLAGS='$(inherited) -framework VpnCore' \
+            build
+          mkdir -p build/ios/Payload
+          cp -r build/ios_derived/Build/Products/Release-iphoneos/Runner.app build/ios/Payload/
+          (cd build/ios && zip -qr MultiChannelVPN-unsigned.ipa Payload)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-build-app
-          path: flutter_app/build/ios/iphoneos/Runner.app
+          name: ios-unsigned-ipa
+          path: flutter_app/build/ios/MultiChannelVPN-unsigned.ipa

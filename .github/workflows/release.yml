@@ -1,12 +1,13 @@
 name: Release Multi-Channel VPN
 
+permissions:
+  contents: write
+
 on:
+  workflow_dispatch:
   push:
     tags:
       - 'v*'
-
-permissions:
-  contents: write
 
 jobs:
   release-android:
@@ -35,81 +36,36 @@ jobs:
           export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
           mkdir -p ../flutter_app/android/app/libs
-          gomobile bind -v -target=android/arm64,android/arm -androidapi=24 -ldflags="-s -w" \
+          gomobile bind -v -target=android/arm64 -androidapi=24 -ldflags="-s -w" \
             -o ../flutter_app/android/app/libs/vpn_core.aar ./mobile
 
-      - name: Generate Android scaffold & apply release signing
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Build Release APK (arm64)
         run: |
           flutter create --platforms=android --org com.example --project-name multi_vpn /tmp/skel
           cp -r /tmp/skel/android/gradle* /tmp/skel/android/build.gradle* /tmp/skel/android/settings.gradle* flutter_app/android/ 2>/dev/null || true
           cp /tmp/skel/android/app/build.gradle* flutter_app/android/app/
           cp -rn /tmp/skel/android/app/src/main/res flutter_app/android/app/src/main/ 2>/dev/null || true
-
           if ! grep -q "flutterEmbedding" flutter_app/android/app/src/main/AndroidManifest.xml; then
             sed -i 's|</application>|    <meta-data android:name="flutterEmbedding" android:value="2" />\n    </application>|' flutter_app/android/app/src/main/AndroidManifest.xml
           fi
-
-          echo "$KEYSTORE_BASE64" | base64 -d > flutter_app/android/app/release.jks
-
-          python3 - << 'PY'
-          import os, pathlib
-
-          sp = os.environ["KEYSTORE_PASSWORD"]
-          kp = os.environ["KEY_PASSWORD"]
-
-          groovy = pathlib.Path("flutter_app/android/app/build.gradle")
-          kts = pathlib.Path("flutter_app/android/app/build.gradle.kts")
-
-          if groovy.exists():
-              txt = groovy.read_text()
-              txt = txt.replace("com.example.multi_vpn", "com.example.multivpn")
-              txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 24").replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 24")
-              signing_block = f'''
-              signingConfigs {{
-                  release {{
-                      storeFile file("release.jks")
-                      storePassword "{sp}"
-                      keyAlias "multivpn"
-                      keyPassword "{kp}"
-                  }}
-              }}
-              buildTypes {{'''
-              txt = txt.replace("buildTypes {", signing_block, 1)
-              txt = txt.replace("signingConfigs.debug", "signingConfigs.release").replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
-              txt += '\ndependencies { implementation files("libs/vpn_core.aar") }\n'
-              groovy.write_text(txt)
-          elif kts.exists():
-              txt = kts.read_text()
-              txt = txt.replace("com.example.multi_vpn", "com.example.multivpn")
-              txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
-              signing_block = f'''
-              signingConfigs {{
-                  create("release") {{
-                      storeFile = file("release.jks")
-                      storePassword = "{sp}"
-                      keyAlias = "multivpn"
-                      keyPassword = "{kp}"
-                  }}
-              }}
-              buildTypes {{'''
-              txt = txt.replace("buildTypes {", signing_block, 1)
-              txt = txt.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
-              txt += '\ndependencies { implementation(files("libs/vpn_core.aar")) }\n'
-              kts.write_text(txt)
-          PY
-
-      - name: Build signed Release APK
-        run: |
+          for f in flutter_app/android/app/build.gradle flutter_app/android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/com\.example\.multi_vpn/com.example.multivpn/g' "$f"
+              sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g; s/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' "$f"
+            fi
+          done
+          [ -f flutter_app/android/app/build.gradle ] && echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
+          [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
           cd flutter_app
           flutter pub get
-          flutter build apk --release
+          VER_NAME="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then VER_NAME="1.0.${GITHUB_RUN_NUMBER}"; fi
+          flutter build apk --release --target-platform android-arm64 --build-name="$VER_NAME" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk"
 
-      - name: Publish to GitHub Release
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+          files: flutter_app/build/app/outputs/flutter-apk/MultiChannelVPN-*-arm64.apk
           generate_release_notes: true

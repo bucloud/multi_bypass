@@ -3,13 +3,16 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -35,6 +38,9 @@ type NodeConfig struct {
 	ClientIP      string   `json:"client_ip"`
 	H2Fallback    string   `json:"h2_fallback"`
 	AuthToken     string   `json:"auth_token"`
+	Priority      int      `json:"priority"`
+	Weight        int      `json:"weight"`
+	Penalty       int      `json:"penalty"`
 }
 
 type ChannelMode int
@@ -68,6 +74,9 @@ type TunnelManager struct {
 	aliveEndpoints []string
 	wgTunnel       *WGTunnel
 	wssTunnel      *WSSTunnel
+	fastMode       atomic.Int32
+	fastWG         atomic.Pointer[WGTunnel]
+	fastWSS        atomic.Pointer[WSSTunnel]
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
@@ -114,6 +123,8 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 			return err
 		}
 		m.wgTunnel = wg
+		m.fastWG.Store(wg)
+		m.fastMode.Store(int32(ModeWireGuard))
 		m.activeEndpoint = m.aliveEndpoints[0]
 		return nil
 	}
@@ -124,6 +135,8 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 			return err
 		}
 		m.wssTunnel = wt
+		m.fastWSS.Store(wt)
+		m.fastMode.Store(int32(ModeHTTP2Fallback))
 		m.activeEndpoint = m.node.H2Fallback
 		return nil
 	}
@@ -136,6 +149,8 @@ func (m *TunnelManager) Close() {
 	wss := m.wssTunnel
 	m.wgTunnel = nil
 	m.wssTunnel = nil
+	m.fastWG.Store(nil)
+	m.fastWSS.Store(nil)
 	m.mu.Unlock()
 	if wg != nil {
 		wg.Close()
@@ -191,8 +206,19 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 		rtt int64
 	}
 	ch := make(chan probeRes, len(m.node.WGEndpoints))
+	hasKeys := m.node.ClientPrivKey != "" && m.node.WGPublicKey != ""
 	for _, ep := range m.node.WGEndpoints {
 		go func(endpoint string) {
+			if hasKeys {
+				rtt, err := ProbeWGHandshake(probeCtx, m.node.ClientPrivKey, m.node.WGPublicKey, endpoint)
+				if err != nil {
+					Logf("[probe] WG 握手 %s 超时/不通: %v", endpoint, err)
+					ch <- probeRes{}
+					return
+				}
+				ch <- probeRes{ep: endpoint, rtt: rtt}
+				return
+			}
 			t0 := time.Now()
 			d := net.Dialer{Timeout: 2500 * time.Millisecond}
 			conn, err := d.DialContext(probeCtx, "udp", endpoint)
@@ -288,16 +314,111 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 }
 
 func (m *TunnelManager) ForwardPacket(pkt []byte) {
+	mode := ChannelMode(m.fastMode.Load())
+	if mode == ModeWireGuard {
+		if wg := m.fastWG.Load(); wg != nil {
+			wg.SendPacket(pkt)
+		}
+		return
+	}
+	if mode == ModeHTTP2Fallback {
+		if wss := m.fastWSS.Load(); wss != nil {
+			wss.SendPacket(pkt)
+		}
+	}
+}
+
+func (m *TunnelManager) NeedsReconnect() bool {
 	m.mu.RLock()
 	mode := m.activeMode
 	wg := m.wgTunnel
 	wss := m.wssTunnel
 	m.mu.RUnlock()
-	if mode == ModeWireGuard && wg != nil {
-		wg.SendPacket(pkt)
-		return
+
+	if mode == ModeHTTP2Fallback {
+		return wss == nil || wss.IsClosed()
 	}
-	if mode == ModeHTTP2Fallback && wss != nil {
-		wss.SendPacket(pkt)
+	if mode == ModeWireGuard {
+		if wg == nil {
+			return true
+		}
+		// 若已有出站发包但连续 30 秒无回包，触发重连/切换
+		if m.stats != nil && m.stats.txBytes.Load() > 4096 && wg.LastRxAgeSec() > 30 {
+			return true
+		}
 	}
+	return false
 }
+
+func (m *TunnelManager) Reconnect(ctx context.Context, onRx func([]byte)) (ChannelMode, error) {
+	Logf("[mgr] 检测到通道异常，记惩罚 +20 并开始自动重连...")
+	ApplyNodePenalty(m.node.ID, 20)
+	m.Close()
+	mode, err := m.ConnectWithFallback(ctx)
+	if err != nil {
+		ApplyNodePenalty(m.node.ID, 30)
+		return mode, err
+	}
+	if err := m.StartRealTunnel(onRx); err != nil {
+		ApplyNodePenalty(m.node.ID, 30)
+		return ModeFailed, err
+	}
+	return mode, nil
+}
+
+var (
+	penaltyMu  sync.RWMutex
+	penaltyMap = map[string]int{}
+)
+
+func ApplyNodePenalty(nodeID string, delta int) int {
+	if nodeID == "" {
+		return 0
+	}
+	penaltyMu.Lock()
+	defer penaltyMu.Unlock()
+	v := penaltyMap[nodeID] + delta
+	if v < 0 {
+		v = 0
+	}
+	if v > 500 {
+		v = 500
+	}
+	penaltyMap[nodeID] = v
+	return v
+}
+
+func GetNodePenalty(nodeID string) int {
+	penaltyMu.RLock()
+	defer penaltyMu.RUnlock()
+	return penaltyMap[nodeID]
+}
+
+func ResetNodePenalties() {
+	penaltyMu.Lock()
+	defer penaltyMu.Unlock()
+	penaltyMap = map[string]int{}
+}
+
+func RankNodesJSON(nodesJSON string) string {
+	var nodes []NodeConfig
+	if err := json.Unmarshal([]byte(nodesJSON), &nodes); err != nil {
+		return "[]"
+	}
+	for i := range nodes {
+		if nodes[i].Priority <= 0 {
+			nodes[i].Priority = 100
+		}
+		if nodes[i].Weight <= 0 {
+			nodes[i].Weight = 100
+		}
+		nodes[i].Penalty += GetNodePenalty(nodes[i].ID)
+	}
+	sort.SliceStable(nodes, func(i, j int) bool {
+		return (nodes[i].Priority*10 + nodes[i].Weight - nodes[i].Penalty) >
+			(nodes[j].Priority*10 + nodes[j].Weight - nodes[j].Penalty)
+	})
+	b, _ := json.Marshal(nodes)
+	return string(b)
+}
+

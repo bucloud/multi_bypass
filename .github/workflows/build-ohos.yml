@@ -1,0 +1,22 @@
+name: Build HarmonyOS NEXT Core
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'go_core/**'
+      - 'ohos_app/**'
+
+jobs:
+  verify-ohos-go-cgo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: Verify Go HarmonyOS C-Shared Bridge Syntax
+        run: |
+          cd go_core
+          go mod tidy
+          GOOS=linux GOARCH=arm64 go vet ./ohos/...

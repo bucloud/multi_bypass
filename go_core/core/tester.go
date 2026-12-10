@@ -21,8 +21,21 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 	mgr := NewTunnelManager(node, nil, ForceAuto)
 
 	if len(node.WGEndpoints) > 0 {
+		hasKeys := node.ClientPrivKey != "" && node.WGPublicKey != ""
 		d := net.Dialer{Timeout: 2500 * time.Millisecond}
 		for _, ep := range node.WGEndpoints {
+			if hasKeys {
+				pCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+				rtt, err := ProbeWGHandshake(pCtx, node.ClientPrivKey, node.WGPublicKey, ep)
+				pCancel()
+				if err == nil {
+					if !res.WGOK || rtt < res.WGRttMs {
+						res.WGOK = true
+						res.WGRttMs = rtt
+					}
+				}
+				continue
+			}
 			t0 := time.Now()
 			c, err := d.DialContext(ctx, "udp", ep)
 			if err == nil {

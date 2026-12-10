@@ -15,6 +15,8 @@ type WSSTunnel struct {
 	txChan chan []byte
 	done   chan struct{}
 	once   sync.Once
+	closed bool
+	mu     sync.Mutex
 }
 
 func StartWSSTunnel(h2FallbackURL, authToken string, onRx func([]byte)) (*WSSTunnel, error) {
@@ -94,11 +96,23 @@ func (w *WSSTunnel) SendPacket(pkt []byte) {
 	}
 }
 
+func (w *WSSTunnel) IsClosed() bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
+}
+
 func (w *WSSTunnel) Close() {
 	if w == nil {
 		return
 	}
 	w.once.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		w.mu.Unlock()
 		close(w.done)
 		_ = w.conn.Close()
 	})

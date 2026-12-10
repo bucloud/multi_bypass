@@ -2,29 +2,32 @@ package core
 
 import (
 	"context"
-	"net"
+	"net/netip"
 	"os"
 	"sync"
+	"time"
 )
 
 type ProtectFunc func(fd int32) bool
 type WriteTUNFunc func(pkt []byte)
+type StateFunc func(state string, detail string)
 
 type Engine struct {
 	ctx       context.Context
 	closeOnce sync.Once
-	tunFd    int
-	tunFile  *os.File
-	mgr      *TunnelManager
-	router   *Router
-	dns      *DNSRewriter
-	stats    *TrafficStats
-	protect  ProtectFunc
-	writeTUN WriteTUNFunc
-	inChan   chan []byte
+	tunFd     int
+	tunFile   *os.File
+	mgr       *TunnelManager
+	router    *Router
+	dns       *DNSRewriter
+	stats     *TrafficStats
+	protect   ProtectFunc
+	writeTUN  WriteTUNFunc
+	onState   StateFunc
+	inChan    chan []byte
 }
 
-func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistConfig, stats *TrafficStats, protect ProtectFunc, writeTUN WriteTUNFunc) (*Engine, error) {
+func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistConfig, stats *TrafficStats, protect ProtectFunc, writeTUN WriteTUNFunc, onState StateFunc) (*Engine, error) {
 	var f *os.File
 	if tunFd >= 0 {
 		f = os.NewFile(uintptr(tunFd), "tun")
@@ -40,14 +43,10 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		stats:    stats,
 		protect:  protect,
 		writeTUN: writeTUN,
-		inChan:   make(chan []byte, 256),
+		onState:  onState,
+		inChan:   make(chan []byte, 1024),
 	}
-	if err := mgr.StartRealTunnel(func(rxPkt []byte) {
-		e.writeBackToTUN(rxPkt)
-		if e.stats != nil {
-			e.stats.AddRx(uint64(len(rxPkt)))
-		}
-	}); err != nil {
+	if err := mgr.StartRealTunnel(e.onTunnelRx); err != nil {
 		e.Close()
 		return nil, err
 	}
@@ -63,7 +62,48 @@ func (e *Engine) InjectPacket(pkt []byte) {
 	}
 }
 
+func (e *Engine) onTunnelRx(rxPkt []byte) {
+	e.writeBackToTUN(rxPkt)
+	if e.stats != nil {
+		e.stats.AddRx(uint64(len(rxPkt)))
+	}
+}
+
+func (e *Engine) monitorLoop() {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-ticker.C:
+			if e.mgr != nil && e.mgr.NeedsReconnect() {
+				if e.onState != nil {
+					e.onState("CONNECTING", "检测到网络异常，正在自动重连...")
+				}
+				mode, err := e.mgr.Reconnect(e.ctx, e.onTunnelRx)
+				if err != nil {
+					Logf("[monitor] 自动重连失败: %v", err)
+					if e.onState != nil {
+						e.onState("ERROR", "自动重连失败: "+err.Error())
+					}
+					continue
+				}
+				detail := e.mgr.NodeName() + " (" + e.mgr.NodeID() + ") -> " + e.mgr.ActiveEndpoint()
+				if e.onState != nil {
+					if mode == ModeWireGuard {
+						e.onState("CONNECTED_WG", detail)
+					} else {
+						e.onState("CONNECTED_H2", detail)
+					}
+				}
+			}
+		}
+	}
+}
+
 func (e *Engine) Run() {
+	go e.monitorLoop()
 	if e.tunFile != nil {
 		buf := make([]byte, 2048)
 		for {
@@ -103,8 +143,8 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	dstIP := net.IPv4(pkt[16], pkt[17], pkt[18], pkt[19])
-	if e.router.ShouldBypassIP(dstIP) {
+	dstAddr := netip.AddrFrom4([4]byte(pkt[16:20]))
+	if e.router.ShouldBypassAddr(dstAddr) {
 		if e.stats != nil {
 			e.stats.IncBypass()
 		}
@@ -112,7 +152,7 @@ func (e *Engine) handlePacket(pkt []byte) {
 	}
 
 	if e.stats != nil {
-		e.stats.AddTx(uint64(len(pkt)), e.mgr.ActiveMode())
+		e.stats.AddTx(uint64(len(pkt)), ChannelMode(e.mgr.fastMode.Load()))
 	}
 	e.mgr.ForwardPacket(pkt)
 }

@@ -26,7 +26,7 @@ var (
 
 func InitMemoryLimit(limitMB int) {
 	debug.SetMemoryLimit(int64(limitMB) * 1024 * 1024)
-	debug.SetGCPercent(20)
+	debug.SetGCPercent(60)
 }
 
 func StartAndroidVPN(tunFd int32, nodeJSON string, whitelistJSON string, forceMode int32, bridge PlatformBridge) error {
@@ -34,7 +34,7 @@ func StartAndroidVPN(tunFd int32, nodeJSON string, whitelistJSON string, forceMo
 }
 
 func StartIOSVPN(nodeJSON string, whitelistJSON string, forceMode int32, bridge PlatformBridge) error {
-	InitMemoryLimit(25)
+	InitMemoryLimit(35)
 	return startEngine(-1, nodeJSON, whitelistJSON, core.ForceMode(forceMode), bridge)
 }
 
@@ -64,8 +64,11 @@ func GetStatsJSON() string {
 	return s.SnapshotJSON(m.ActiveMode(), m.NodeID(), m.NodeName(), m.ActiveEndpoint(), m.ClientIP(), m.LastRttMs())
 }
 
-func GetLogs() string  { return core.DumpLogs() }
-func ClearLogs()       { core.ClearLogs() }
+func GetLogs() string                        { return core.DumpLogs() }
+func ClearLogs()                             { core.ClearLogs() }
+func GetDeviceNetworkInfoJSON() string       { return core.GetDeviceNetworkInfoJSON() }
+func RankNodesJSON(nodesJSON string) string  { return core.RankNodesJSON(nodesJSON) }
+func ResetPenalties()                        { core.ResetNodePenalties() }
 
 func StopVPN() {
 	mu.Lock()
@@ -118,16 +121,18 @@ func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.Fo
 
 	mode, err := mgr.ConnectWithFallback(ctx)
 	if err != nil {
+		core.ApplyNodePenalty(node.ID, 30)
 		c()
 		bridge.OnStateChanged("ERROR", err.Error())
 		return err
 	}
+	core.ApplyNodePenalty(node.ID, -5)
 	if ctx.Err() != nil {
 		mgr.Close()
 		return ctx.Err()
 	}
 
-	eng, err := core.NewEngine(ctx, tunFd, mgr, wl, newStats, bridge.ProtectSocket, bridge.WritePacketToTUN)
+	eng, err := core.NewEngine(ctx, tunFd, mgr, wl, newStats, bridge.ProtectSocket, bridge.WritePacketToTUN, bridge.OnStateChanged)
 	if err != nil {
 		c()
 		core.Logf("[bridge] 引擎启动失败: %v", err)

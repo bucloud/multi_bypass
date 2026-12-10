@@ -38,6 +38,21 @@ import VpnCore
                     let res = MobileTestNode(nodeJson)
                     DispatchQueue.main.async { result(res) }
                 }
+            case "getNetworkInfo":
+                DispatchQueue.global().async {
+                    let info = MobileGetDeviceNetworkInfoJSON()
+                    DispatchQueue.main.async { result(info) }
+                }
+            case "rankNodes":
+                let nodesJson = (call.arguments as? String) ?? "[]"
+                result(MobileRankNodesJSON(nodesJson))
+            case "resetPenalties":
+                MobileResetPenalties()
+                result(true)
+            case "getAppVersion":
+                let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+                let build = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1") ?? 1
+                result(["version": ver, "build": build])
             case "getStats", "getLogs", "clearLogs":
                 NETunnelProviderManager.loadAllFromPreferences { managers, _ in
                     guard let session = managers?.first?.connection as? NETunnelProviderSession else {

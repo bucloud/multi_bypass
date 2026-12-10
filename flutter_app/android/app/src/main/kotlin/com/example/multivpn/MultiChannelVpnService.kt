@@ -64,7 +64,7 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
     private fun startVpn(nodeJson: String, whitelistJson: String, clientIp: String, forceMode: Int, pkgWhitelist: List<String>) {
         val builder = Builder()
             .setSession("MultiChannelVPN")
-            .setMtu(1280)
+            .setMtu(1380)
             .addAddress(clientIp, 24)
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")

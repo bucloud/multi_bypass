@@ -2,7 +2,12 @@ package com.example.multivpn
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -53,6 +58,51 @@ class MainActivity : FlutterActivity() {
                     "getLogs" -> result.success(Mobile.getLogs())
                     "clearLogs" -> {
                         Mobile.clearLogs()
+                        result.success(true)
+                    }
+                    "getNetworkInfo" -> {
+                        Thread {
+                            val info = Mobile.getDeviceNetworkInfoJSON()
+                            runOnUiThread { result.success(info) }
+                        }.start()
+                    }
+                    "rankNodes" -> {
+                        val nodesJson = call.arguments as? String ?: "[]"
+                        result.success(Mobile.rankNodesJSON(nodesJson))
+                    }
+                    "resetPenalties" -> {
+                        Mobile.resetPenalties()
+                        result.success(true)
+                    }
+                    "getAppVersion" -> {
+                        try {
+                            val pInfo = packageManager.getPackageInfo(packageName, 0)
+                            val verName = pInfo.versionName ?: "1.0.0"
+                            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+                            result.success(mapOf("version" to verName, "build" to verCode))
+                        } catch (e: Exception) {
+                            result.success(mapOf("version" to "1.0.0", "build" to 1))
+                        }
+                    }
+                    "installApk" -> {
+                        val path = call.arguments as? String
+                        if (path.isNullOrEmpty()) {
+                            result.error("ARG_ERR", "APK 路径为空", null)
+                            return@setMethodCallHandler
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                            val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                            startActivity(permIntent)
+                            result.error("NEED_PERM", "请先开启“允许安装未知应用”权限后重试", null)
+                            return@setMethodCallHandler
+                        }
+                        val file = File(path)
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(installIntent)
                         result.success(true)
                     }
                     else -> result.notImplemented()

@@ -1,89 +1,138 @@
 package core
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
+type pooledPkt struct {
+	data [2048]byte
+	n    int
+}
+
+var pktPool = sync.Pool{
+	New: func() any { return new(pooledPkt) },
+}
+
 type VirtualTUN struct {
-	txChan chan []byte
-	events chan tun.Event
-	onRx   func([]byte)
-	closed bool
-	mu     sync.Mutex
+	txChan     chan *pooledPkt
+	done       chan struct{}
+	events     chan tun.Event
+	onRx       func([]byte)
+	lastRxUnix atomic.Int64
+	closed     atomic.Bool
+	closeOnce  sync.Once
 }
 
 func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 	ev := make(chan tun.Event, 1)
 	ev <- tun.EventUp
-	return &VirtualTUN{
-		txChan: make(chan []byte, 512),
+	vt := &VirtualTUN{
+		txChan: make(chan *pooledPkt, 4096),
+		done:   make(chan struct{}),
 		events: ev,
 		onRx:   onRx,
 	}
+	vt.lastRxUnix.Store(time.Now().Unix())
+	return vt
 }
 
 func (v *VirtualTUN) File() *os.File           { return nil }
-func (v *VirtualTUN) MTU() (int, error)        { return 1280, nil }
+func (v *VirtualTUN) MTU() (int, error)        { return 1380, nil }
 func (v *VirtualTUN) Name() (string, error)    { return "utun-wg", nil }
 func (v *VirtualTUN) Events() <-chan tun.Event { return v.events }
-func (v *VirtualTUN) BatchSize() int           { return 1 }
+func (v *VirtualTUN) BatchSize() int           { return 64 }
 
 func (v *VirtualTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
-	pkt, ok := <-v.txChan
-	if !ok {
+	var first *pooledPkt
+	select {
+	case <-v.done:
 		return 0, os.ErrClosed
+	case first = <-v.txChan:
 	}
-	if len(bufs) == 0 || len(bufs[0]) < offset+len(pkt) {
+
+	count := 0
+	copyOne := func(p *pooledPkt) bool {
+		defer pktPool.Put(p)
+		if count >= len(bufs) || len(bufs[count]) < offset+p.n {
+			return false
+		}
+		n := copy(bufs[count][offset:], p.data[:p.n])
+		sizes[count] = n
+		count++
+		return true
+	}
+
+	if !copyOne(first) {
 		return 0, errors.New("buffer too small")
 	}
-	n := copy(bufs[0][offset:], pkt)
-	sizes[0] = n
-	return 1, nil
+
+	for count < len(bufs) {
+		select {
+		case p := <-v.txChan:
+			if !copyOne(p) {
+				return count, nil
+			}
+		default:
+			return count, nil
+		}
+	}
+	return count, nil
 }
 
 func (v *VirtualTUN) Write(bufs [][]byte, offset int) (int, error) {
+	now := time.Now().Unix()
 	for _, b := range bufs {
 		if len(b) > offset && v.onRx != nil {
-			pkt := make([]byte, len(b)-offset)
-			copy(pkt, b[offset:])
-			v.onRx(pkt)
+			v.lastRxUnix.Store(now)
+			v.onRx(b[offset:])
 		}
 	}
 	return len(bufs), nil
 }
 
 func (v *VirtualTUN) Close() error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if !v.closed {
-		v.closed = true
-		close(v.txChan)
+	v.closeOnce.Do(func() {
+		v.closed.Store(true)
+		close(v.done)
 		close(v.events)
-	}
+		for {
+			select {
+			case p := <-v.txChan:
+				pktPool.Put(p)
+			default:
+				return
+			}
+		}
+	})
 	return nil
 }
 
 func (v *VirtualTUN) PushOutbound(pkt []byte) {
-	v.mu.Lock()
-	closed := v.closed
-	v.mu.Unlock()
-	if closed {
+	if len(pkt) > 2048 || v.closed.Load() {
 		return
 	}
-	cp := make([]byte, len(pkt))
-	copy(cp, pkt)
+	p := pktPool.Get().(*pooledPkt)
+	p.n = copy(p.data[:], pkt)
 	select {
-	case v.txChan <- cp:
+	case <-v.done:
+		pktPool.Put(p)
+	case v.txChan <- p:
 	default:
+		pktPool.Put(p)
 	}
 }
 
@@ -117,7 +166,7 @@ func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byt
 	dev := device.NewDevice(vtun, conn.NewDefaultBind(), logger)
 
 	ipc := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n",
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
 		privHex, pubHex, endpoint,
 	)
 	if err := dev.IpcSet(ipc); err != nil {
@@ -138,6 +187,13 @@ func (w *WGTunnel) SendPacket(pkt []byte) {
 	}
 }
 
+func (w *WGTunnel) LastRxAgeSec() int64 {
+	if w == nil || w.vtun == nil {
+		return 0
+	}
+	return time.Now().Unix() - w.vtun.lastRxUnix.Load()
+}
+
 func (w *WGTunnel) Close() {
 	if w == nil {
 		return
@@ -147,6 +203,62 @@ func (w *WGTunnel) Close() {
 			w.dev.Close()
 		}
 	})
+}
+
+// ProbeWGHandshake 发送真实 WireGuard 握手包并等待服务端加密回包，返回真实 RTT (ms)
+func ProbeWGHandshake(ctx context.Context, clientPrivB64, serverPubB64, endpoint string) (int64, error) {
+	privHex, err := b64ToHex(clientPrivB64)
+	if err != nil {
+		return -1, err
+	}
+	pubHex, err := b64ToHex(serverPubB64)
+	if err != nil {
+		return -1, err
+	}
+	vtun := NewVirtualTUN(nil)
+	silentLogger := &device.Logger{
+		Verbosef: func(string, ...any) {},
+		Errorf:   func(string, ...any) {},
+	}
+	dev := device.NewDevice(vtun, conn.NewDefaultBind(), silentLogger)
+	defer dev.Close()
+
+	ipc := fmt.Sprintf(
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=5\n",
+		privHex, pubHex, endpoint,
+	)
+	if err := dev.IpcSet(ipc); err != nil {
+		return -1, err
+	}
+	t0 := time.Now()
+	if err := dev.Up(); err != nil {
+		return -1, err
+	}
+	dummyPkt := make([]byte, 20)
+	dummyPkt[0] = 0x45
+	dummyPkt[3] = 20
+	vtun.PushOutbound(dummyPkt)
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-ticker.C:
+			state, err := dev.IpcGet()
+			if err == nil {
+				for _, line := range strings.Split(state, "\n") {
+					if strings.HasPrefix(line, "last_handshake_time_sec=") {
+						sec, _ := strconv.ParseInt(strings.TrimPrefix(line, "last_handshake_time_sec="), 10, 64)
+						if sec > 0 {
+							return time.Since(t0).Milliseconds(), nil
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 func b64ToHex(b64 string) (string, error) {

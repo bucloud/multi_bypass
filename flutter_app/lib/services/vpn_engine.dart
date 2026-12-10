@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
@@ -56,6 +57,21 @@ class VpnEngine {
     await _method.invokeMethod('clearLogs');
   }
 
+  Future<Map<String, dynamic>> getNetworkInfo() async {
+    final raw = await _method.invokeMethod<String>('getNetworkInfo');
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> rankNodes(List<Map<String, dynamic>> nodes) async {
+    final raw = await _method.invokeMethod<String>('rankNodes', jsonEncode(nodes));
+    final list = jsonDecode(raw ?? '[]') as List;
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<void> resetPenalties() async {
+    await _method.invokeMethod('resetPenalties');
+  }
+
   Future<void> connect({
     required Map<String, dynamic> node,
     required List<String> whitelistCidrs,
@@ -82,5 +98,93 @@ class VpnEngine {
 
   Future<void> disconnect() async {
     await _method.invokeMethod('stop');
+  }
+
+  Future<Map<String, dynamic>> getAppVersion() async {
+    try {
+      final res = await _method.invokeMethod<Map>('getAppVersion');
+      return Map<String, dynamic>.from(res ?? {'version': '1.0.0', 'build': 1});
+    } catch (_) {
+      return {'version': '1.0.0', 'build': 1};
+    }
+  }
+
+  Future<Map<String, dynamic>?> checkGithubUpdate({
+    String repo = 'buweb/multi_bypass',
+    String? githubToken,
+  }) async {
+    final headers = <String, String>{
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'MultiChannelVPN-Updater',
+    };
+    if (githubToken != null && githubToken.trim().isNotEmpty) {
+      headers['Authorization'] = 'Bearer ${githubToken.trim()}';
+    }
+    final resp = await http.get(
+      Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+      headers: headers,
+    );
+    if (resp.statusCode != 200) {
+      throw Exception('检查更新失败: HTTP ${resp.statusCode}');
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final tag = (data['tag_name'] ?? '').toString();
+    final assets = (data['assets'] as List?) ?? [];
+    String? apkUrl;
+    final hasToken = githubToken != null && githubToken.trim().isNotEmpty;
+    for (final a in assets) {
+      final m = a as Map;
+      final name = (m['name'] ?? '').toString().toLowerCase();
+      if (name.endsWith('.apk')) {
+        // 私有仓库必须走 API asset url + Accept: application/octet-stream
+        apkUrl = hasToken
+            ? m['url']?.toString()
+            : m['browser_download_url']?.toString();
+        break;
+      }
+    }
+    return {
+      'tag': tag,
+      'version': tag.replaceFirst(RegExp(r'^v'), ''),
+      'notes': (data['body'] ?? '').toString(),
+      'apk_url': apkUrl ?? '',
+      'html_url': (data['html_url'] ?? '').toString(),
+    };
+  }
+
+  Future<void> downloadAndInstallApk(
+    String url,
+    void Function(double progress) onProgress, {
+    String? githubToken,
+  }) async {
+    final client = HttpClient();
+    try {
+      final req = await client.getUrl(Uri.parse(url));
+      req.headers.set('User-Agent', 'MultiChannelVPN-Updater');
+      if (githubToken != null && githubToken.trim().isNotEmpty) {
+        req.headers.set('Authorization', 'Bearer ${githubToken.trim()}');
+        req.headers.set('Accept', 'application/octet-stream');
+      }
+      final resp = await req.close();
+      if (resp.statusCode != 200) {
+        throw Exception('下载失败: HTTP ${resp.statusCode}');
+      }
+      final total = resp.contentLength;
+      final file = File('${Directory.systemTemp.path}/multivpn_update.apk');
+      final sink = file.openWrite();
+      int received = 0;
+      await for (final chunk in resp) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (total > 0) {
+          onProgress(received / total);
+        }
+      }
+      await sink.flush();
+      await sink.close();
+      await _method.invokeMethod('installApk', file.path);
+    } finally {
+      client.close();
+    }
   }
 }

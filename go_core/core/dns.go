@@ -95,7 +95,7 @@ func (d *DNSRewriter) matchRewrite(qname string) (net.IP, bool) {
 }
 
 func (d *DNSRewriter) forwardDNS(query []byte, upstream string) ([]byte, error) {
-	dialer := net.Dialer{Timeout: 2 * time.Second}
+	dialer := net.Dialer{Timeout: 800 * time.Millisecond}
 	if d.protect != nil {
 		dialer.Control = func(network, address string, c syscall.RawConn) error {
 			_ = c.Control(func(fd uintptr) { d.protect(int32(fd)) })
@@ -107,7 +107,7 @@ func (d *DNSRewriter) forwardDNS(query []byte, upstream string) ([]byte, error) 
 		return nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(800 * time.Millisecond))
 	if _, err := conn.Write(query); err != nil {
 		return nil, err
 	}
