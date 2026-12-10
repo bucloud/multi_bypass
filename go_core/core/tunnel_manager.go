@@ -296,8 +296,9 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		return nil
 	}
 	Logf("[probe] WSS 探测失败 (%s): %v", wsURL.String(), wsErr)
-	if strings.Contains(wsErr.Error(), "x509:") {
-		return fmt.Errorf("TLS证书校验失败(%v)，请在配置页开启「跳过兜底 TLS 证书校验」", wsErr)
+	wsHint := wsErr.Error()
+	if strings.Contains(wsHint, "x509:") {
+		wsHint = fmt.Sprintf("TLS证书校验失败(%v)，请在配置页开启「跳过兜底 TLS 证书校验」", wsErr)
 	}
 
 	pr, pw := io.Pipe()
@@ -324,12 +325,12 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 
 	resp, err := h2Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("WSS失败(%v)且CONNECT失败(%v)", wsErr, err)
+		return fmt.Errorf("WSS失败(%s)且CONNECT失败(%v)", wsHint, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("WSS失败(%v)，CONNECT返回状态码 %d", wsErr, resp.StatusCode)
+		return fmt.Errorf("WSS失败(%s)，CONNECT返回状态码 %d", wsHint, resp.StatusCode)
 	}
 	return nil
 }
