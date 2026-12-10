@@ -61,6 +61,7 @@ export default {
           return jsonResp({
             slot: existing.slot,
             client_ip: peer.client_ip || peer.address || peer.ip || `10.172.96.${existing.slot + 2}/24`,
+            client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || "",
             client_privkey: peer.client_privkey || peer.private_key || peer.privkey
           });
         }
@@ -82,6 +83,7 @@ export default {
       return jsonResp({
         slot,
         client_ip: peer.client_ip || peer.address || peer.ip || `10.172.96.${slot + 2}/24`,
+        client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || "",
         client_privkey: peer.client_privkey || peer.private_key || peer.privkey
       });
     }

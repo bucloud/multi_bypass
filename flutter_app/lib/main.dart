@@ -416,6 +416,7 @@ class _HomePageState extends State<HomePage> {
       );
       if (lease != null) {
         node['client_ip'] = lease['client_ip'];
+        if ((lease['client_ipv6'] ?? '').toString().isNotEmpty) node['client_ipv6'] = lease['client_ipv6'];
         node['client_privkey'] = lease['client_privkey'];
       }
     }
