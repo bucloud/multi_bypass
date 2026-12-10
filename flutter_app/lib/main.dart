@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -416,6 +417,20 @@ class _HomePageState extends State<HomePage> {
       if (lease != null) {
         node['client_ip'] = lease['client_ip'];
         node['client_privkey'] = lease['client_privkey'];
+      }
+    }
+    final h2Url = (node['h2_fallback'] ?? '').toString().trim();
+    if (h2Url.isNotEmpty) {
+      try {
+        final u = Uri.parse(h2Url);
+        final port = u.hasPort ? u.port : (u.scheme == 'http' || u.scheme == 'ws' ? 80 : 443);
+        final sw = Stopwatch()..start();
+        final sock = await Socket.connect(u.host, port, timeout: const Duration(seconds: 3));
+        sw.stop();
+        await sock.close();
+        _addAppLog('Dart直连TCP测试 ${u.host}:$port 成功 (${sw.elapsedMilliseconds}ms)');
+      } catch (e) {
+        _addAppLog('Dart直连TCP测试 $h2Url 失败: $e');
       }
     }
     _addAppLog('开始真实握手测速: ${node['id']}');
