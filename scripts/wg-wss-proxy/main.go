@@ -1,17 +1,31 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"flag"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/crypto/acme/autocert"
+	"golang.org/x/net/http2"
+)
+
+var (
+	bufPool64K = sync.Pool{New: func() any { b := make([]byte, 64*1024); return &b }}
+	bufPool2K  = sync.Pool{New: func() any { b := make([]byte, 2048); return &b }}
 )
 
 var upgrader = websocket.Upgrader{
@@ -26,12 +40,23 @@ func authOK(r *http.Request, token string) bool {
 	}
 	for _, h := range []string{"Authorization", "Proxy-Authorization"} {
 		v := strings.TrimSpace(r.Header.Get(h))
+		if v == "" {
+			continue
+		}
 		v = strings.TrimPrefix(v, "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(v), []byte(token)) == 1 {
 			return true
 		}
 	}
 	return false
+}
+
+func closeWrite(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+		return
+	}
+	_ = c.Close()
 }
 
 func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token string) {
@@ -58,6 +83,7 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 	if target == "" || target == "wg" {
 		udpConn, err := net.DialTimeout("udp", wgTarget, 3*time.Second)
 		if err != nil {
+			log.Printf("[wg-ws] dial udp %s err: %v", wgTarget, err)
 			return
 		}
 		defer udpConn.Close()
@@ -66,13 +92,14 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
+			defer udpConn.Close()
 			for {
-				mt, data, err := ws.ReadMessage()
-				if err != nil {
+				mt, data, rErr := ws.ReadMessage()
+				if rErr != nil {
 					return
 				}
 				if mt == websocket.BinaryMessage && len(data) > 0 {
-					if _, err := udpConn.Write(data); err != nil {
+					if _, wErr := udpConn.Write(data); wErr != nil {
 						return
 					}
 				}
@@ -80,14 +107,17 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 		}()
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, 2048)
+			defer ws.Close()
+			bp := bufPool2K.Get().(*[]byte)
+			defer bufPool2K.Put(bp)
+			buf := *bp
 			for {
-				n, err := udpConn.Read(buf)
-				if err != nil {
+				n, rErr := udpConn.Read(buf)
+				if rErr != nil {
 					return
 				}
 				if n > 0 {
-					if err := ws.WriteMessage(websocket.BinaryMessage, buf[:n]); err != nil {
+					if wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
 						return
 					}
 				}
@@ -98,23 +128,31 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 	}
 
 	// 2. Pure WSS TCP stream (target=host:port)
-	tcpConn, err := net.DialTimeout("tcp", target, 6*time.Second)
+	if _, _, err := net.SplitHostPort(target); err != nil {
+		return
+	}
+	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
+	tcpConn, err := dialer.DialContext(r.Context(), "tcp", target)
 	if err != nil {
 		return
 	}
 	defer tcpConn.Close()
+	if tc, ok := tcpConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		defer closeWrite(tcpConn)
 		for {
-			mt, data, err := ws.ReadMessage()
-			if err != nil {
+			mt, data, rErr := ws.ReadMessage()
+			if rErr != nil {
 				return
 			}
 			if mt == websocket.BinaryMessage && len(data) > 0 {
-				if _, err := tcpConn.Write(data); err != nil {
+				if _, wErr := tcpConn.Write(data); wErr != nil {
 					return
 				}
 			}
@@ -122,15 +160,18 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 	}()
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
+		defer ws.Close()
+		bp := bufPool64K.Get().(*[]byte)
+		defer bufPool64K.Put(bp)
+		buf := *bp
 		for {
-			n, err := tcpConn.Read(buf)
+			n, rErr := tcpConn.Read(buf)
 			if n > 0 {
 				if wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
 					return
 				}
 			}
-			if err != nil {
+			if rErr != nil {
 				return
 			}
 		}
@@ -140,89 +181,213 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 
 func handleConnect(w http.ResponseWriter, r *http.Request, token string) {
 	if !authOK(r, token) {
-		http.Error(w, "Unauthorized", http.StatusProxyAuthRequired)
+		http.Error(w, "Proxy Authentication Required", http.StatusProxyAuthRequired)
 		return
 	}
-	targetConn, err := net.DialTimeout("tcp", r.Host, 6*time.Second)
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		http.Error(w, "Invalid CONNECT target", http.StatusBadRequest)
+		return
+	}
+
+	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
+	targetConn, err := dialer.DialContext(r.Context(), "tcp", host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer targetConn.Close()
+	if tc, ok := targetConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
 
+	// HTTP/1.1 Hijack
 	if hj, ok := w.(http.Hijacker); ok {
-		clientConn, _, err := hj.Hijack()
-		if err != nil {
+		clientConn, _, hErr := hj.Hijack()
+		if hErr != nil {
 			return
 		}
 		defer clientConn.Close()
-		_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		if _, wErr := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); wErr != nil {
+			return
+		}
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, _ = io.Copy(targetConn, clientConn)
+			defer closeWrite(targetConn)
+			bp := bufPool64K.Get().(*[]byte)
+			defer bufPool64K.Put(bp)
+			_, _ = io.CopyBuffer(targetConn, clientConn, *bp)
 		}()
 		go func() {
 			defer wg.Done()
-			_, _ = io.Copy(clientConn, targetConn)
+			defer closeWrite(clientConn)
+			bp := bufPool64K.Get().(*[]byte)
+			defer bufPool64K.Put(bp)
+			_, _ = io.CopyBuffer(clientConn, targetConn, *bp)
 		}()
 		wg.Wait()
 		return
 	}
 
-	// HTTP/2 & HTTP/3 streaming CONNECT
+	// HTTP/2 & HTTP/3 Streaming CONNECT
 	w.WriteHeader(http.StatusOK)
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
 	}
-	var wg sync.WaitGroup
-	wg.Add(2)
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// 若客户端取消流，立刻关闭目标连接以解除阻塞读
 	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(targetConn, r.Body)
+		<-ctx.Done()
+		_ = targetConn.Close()
 	}()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := targetConn.Read(buf)
-			if n > 0 {
-				if _, wErr := w.Write(buf[:n]); wErr != nil {
-					return
-				}
-				if f, ok := w.(http.Flusher); ok {
-					f.Flush()
-				}
+		defer closeWrite(targetConn)
+		bp := bufPool64K.Get().(*[]byte)
+		defer bufPool64K.Put(bp)
+		_, _ = io.CopyBuffer(targetConn, r.Body, *bp)
+	}()
+
+	bp := bufPool64K.Get().(*[]byte)
+	defer bufPool64K.Put(bp)
+	buf := *bp
+	for {
+		n, rErr := targetConn.Read(buf)
+		if n > 0 {
+			if _, wErr := w.Write(buf[:n]); wErr != nil {
+				cancel()
+				break
 			}
-			if err != nil {
-				return
+			if canFlush {
+				flusher.Flush()
 			}
 		}
-	}()
+		if rErr != nil {
+			break
+		}
+	}
 	wg.Wait()
 }
 
+func buildTLSConfig(domain, certFile, keyFile, cacheDir string) (*tls.Config, http.Handler, error) {
+	if certFile != "" && keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+			NextProtos:   []string{"h3", "h2", "http/1.1"},
+		}, nil, nil
+	}
+
+	m := &autocert.Manager{
+		Prompt:     autocert.AcceptTOS,
+		HostPolicy: autocert.HostWhitelist(domain),
+		Cache:      autocert.DirCache(cacheDir),
+	}
+	tlsCfg := m.TLSConfig()
+	tlsCfg.MinVersion = tls.VersionTLS12
+	tlsCfg.NextProtos = []string{"h3", "h2", "http/1.1", "acme-tls/1"}
+	return tlsCfg, m.HTTPHandler(nil), nil
+}
+
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8443", "listen address")
+	listen := flag.String("listen", ":443", "HTTPS/H2/H3/WSS dual-stack listen address")
+	httpAddr := flag.String("http", ":80", "HTTP-01 ACME challenge listen address")
+	domain := flag.String("domain", "", "Domain for Let's Encrypt autocert (e.g. s.private-link.cc.cd)")
+	certFile := flag.String("cert", "", "Optional static TLS cert PEM path")
+	keyFile := flag.String("key", "", "Optional static TLS key PEM path")
+	cacheDir := flag.String("cert-dir", "/var/lib/wg-wss-proxy/certs", "Autocert cache directory")
 	wgTarget := flag.String("wg", "127.0.0.1:10808", "WireGuard UDP target")
 	token := flag.String("token", "", "Bearer auth token")
 	flag.Parse()
 
-	srv := &http.Server{
-		Addr: *listen,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodConnect {
-				handleConnect(w, r, *token)
-				return
-			}
-			if r.URL.Path == "/tunnel" {
-				handleTunnelWS(w, r, *wgTarget, *token)
-				return
-			}
-			http.NotFound(w, r)
-		}),
+	if *domain == "" && (*certFile == "" || *keyFile == "") {
+		log.Fatal("must specify -domain (for autocert) or -cert & -key")
 	}
-	log.Printf("wg-wss-proxy listening on %s (wg=%s)", *listen, *wgTarget)
-	log.Fatal(srv.ListenAndServe())
+
+	tlsCfg, acmeHTTPHandler, err := buildTLSConfig(*domain, *certFile, *keyFile, *cacheDir)
+	if err != nil {
+		log.Fatalf("TLS init failed: %v", err)
+	}
+
+	if acmeHTTPHandler != nil && *httpAddr != "" {
+		go func() {
+			log.Printf("ACME HTTP-01 challenge listening on %s", *httpAddr)
+			if hErr := (&http.Server{
+				Addr:              *httpAddr,
+				Handler:           acmeHTTPHandler,
+				ReadHeaderTimeout: 10 * time.Second,
+			}).ListenAndServe(); hErr != nil && hErr != http.ErrServerClosed {
+				log.Printf("HTTP-01 server err: %v", hErr)
+			}
+		}()
+	}
+
+	mainHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			handleConnect(w, r, *token)
+			return
+		}
+		if r.URL.Path == "/tunnel" {
+			handleTunnelWS(w, r, *wgTarget, *token)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	// 注意：长连接隧道不可设置全局 ReadTimeout/WriteTimeout，否则活跃连接会被误杀
+	tcpSrv := &http.Server{
+		Addr:              *listen,
+		Handler:           mainHandler,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	_ = http2.ConfigureServer(tcpSrv, &http2.Server{
+		MaxConcurrentStreams: 1024,
+		MaxReadFrameSize:     1 << 20,
+	})
+
+	// 启动 HTTP/3 (UDP) 服务
+	h3Srv := &http3.Server{
+		Addr:      *listen,
+		Handler:   mainHandler,
+		TLSConfig: http3.ConfigureTLSConfig(tlsCfg),
+		QUICConfig: &quic.Config{
+			MaxIncomingStreams: 1024,
+			KeepAlivePeriod:    20 * time.Second,
+		},
+	}
+	go func() {
+		log.Printf("HTTP/3 (UDP) listening on %s", *listen)
+		if h3Err := h3Srv.ListenAndServe(); h3Err != nil {
+			log.Printf("HTTP/3 server stopped: %v", h3Err)
+		}
+	}()
+
+	go func() {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		<-sigCh
+		_ = h3Srv.Close()
+		_ = tcpSrv.Close()
+	}()
+
+	log.Printf("Unified Go proxy (H1/WSS + H2 + H3) listening on %s (domain=%s wg=%s)", *listen, *domain, *wgTarget)
+	log.Fatal(tcpSrv.ListenAndServeTLS("", ""))
 }
