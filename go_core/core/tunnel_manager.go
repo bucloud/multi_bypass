@@ -373,17 +373,19 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	defer pr.Close()
 	defer pw.Close()
 
-	h2Client := m.h2Client
-	if tlsCfg.InsecureSkipVerify {
-		h2Client = &http.Client{
-			Transport: &http2.Transport{TLSClientConfig: tlsCfg},
-			Timeout:   8 * time.Second,
-		}
+	hostPort := u.Host
+	if !strings.Contains(hostPort, ":") {
+		hostPort = net.JoinHostPort(u.Hostname(), "443")
+	}
+	h2Client := &http.Client{
+		Transport: newH2Transport(tlsCfg, hostPort),
+		Timeout:   8 * time.Second,
 	}
 
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "1.1.1.1:443"},
+		URL:    &url.URL{Host: "1.1.1.1:443"},
+		Host:   "1.1.1.1:443",
 		Header: http.Header{
 			"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
 		},

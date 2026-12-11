@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
 	"strings"
@@ -11,8 +12,9 @@ import (
 type DNSRewriter struct {
 	rules     map[string]net.IP
 	router    *Router
-	directDNS string
-	protect   ProtectFunc
+	directDNS    string
+	protect      ProtectFunc
+	tunnelAllDNS bool
 	stats     *TrafficStats
 }
 
@@ -67,12 +69,20 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 		}
 	}
 
-	// 2. 命中白名单域名 -> 本地直连 DNS 解析；其余域名返回 false 交由隧道转发
+	// 2. 命中白名单域名 -> 本地直连 DNS 解析
 	if d.router != nil && d.router.ShouldBypassDomain(qname) {
 		if d.stats != nil {
 			d.stats.IncBypass()
 		}
 		respPayload, err := d.forwardDNS(dnsPayload, d.directDNS)
+		if err == nil && len(respPayload) > 0 {
+			return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
+		}
+	}
+
+	// 3. 纯代理(H3/H2/WSS)模式无 WG UDP 隧道，使用 DoH 代理解析，避免 DNS 丢包
+	if d.tunnelAllDNS {
+		respPayload, err := ResolveDNSWireOverHTTPS(context.Background(), dnsPayload, d.protect)
 		if err == nil && len(respPayload) > 0 {
 			return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
 		}

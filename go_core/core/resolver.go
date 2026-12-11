@@ -1,14 +1,20 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+
+	"github.com/quic-go/quic-go"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,7 +42,7 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 	}
 
-	ips, err := resolveHostMulti(ctx, host)
+	ips, err := ResolveHostMulti(ctx, host)
 	if err != nil || len(ips) == 0 {
 		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 	}
@@ -92,7 +98,7 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 	return nil, fmt.Errorf("无法连接 %s", addr)
 }
 
-func resolveHostMulti(ctx context.Context, host string) ([]string, error) {
+func ResolveHostMulti(ctx context.Context, host string) ([]string, error) {
 	dnsCacheMu.RLock()
 	if ent, ok := dnsCache[host]; ok && time.Now().Before(ent.exp) && len(ent.ips) > 0 {
 		dnsCacheMu.RUnlock()
@@ -178,4 +184,80 @@ func lookupDoH(ctx context.Context, host string) ([]string, error) {
 		return nil, errors.New("DoH 无 A 记录")
 	}
 	return out, nil
+}
+
+// SmartDialHTTP3 使用 ResolveHostMulti 解析域名后拨号 QUIC，避免 Android/iOS 下 quic-go 读取 /etc/resolv.conf 失败
+func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCfg *quic.Config) (quic.EarlyConnection, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips := []string{host}
+	if net.ParseIP(host) == nil {
+		resolved, rErr := ResolveHostMulti(ctx, host)
+		if rErr != nil || len(resolved) == 0 {
+			return nil, fmt.Errorf("HTTP/3 DNS 解析失败 %s: %v", host, rErr)
+		}
+		ips = resolved
+	}
+
+	var lastErr error
+	for _, ipStr := range ips {
+		udpAddr, aErr := net.ResolveUDPAddr("udp", net.JoinHostPort(ipStr, port))
+		if aErr != nil {
+			lastErr = aErr
+			continue
+		}
+		udpConn, lErr := net.ListenUDP("udp", nil)
+		if lErr != nil {
+			lastErr = lErr
+			continue
+		}
+		c := tlsCfg.Clone()
+		if c.ServerName == "" {
+			c.ServerName = host
+		}
+		conn, qErr := quic.DialEarly(ctx, udpConn, udpAddr, c, quicCfg)
+		if qErr == nil {
+			return conn, nil
+		}
+		_ = udpConn.Close()
+		lastErr = qErr
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("HTTP/3 连接失败 %s", addr)
+}
+
+// ResolveDNSWireOverHTTPS 通过 RFC 8484 DoH 解析二进制 DNS 请求，供纯代理模式使用
+func ResolveDNSWireOverHTTPS(ctx context.Context, query []byte, protect ProtectFunc) ([]byte, error) {
+	dCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	d := &net.Dialer{Timeout: 3 * time.Second}
+	if protect != nil {
+		d.Control = func(network, address string, c syscall.RawConn) error {
+			_ = c.Control(func(fd uintptr) { protect(int32(fd)) })
+			return nil
+		}
+	}
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: &http.Transport{DialContext: d.DialContext},
+	}
+	req, err := http.NewRequestWithContext(dCtx, http.MethodPost, "https://1.1.1.1/dns-query", bytes.NewReader(query))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("DoH HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4096))
 }

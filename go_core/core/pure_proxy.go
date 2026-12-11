@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -99,7 +100,7 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 	// 2. 探测 HTTP/2 CONNECT
 	go func() {
 		t0 := time.Now()
-		tr := newH2Transport(tlsCfg)
+		tr := newH2Transport(tlsCfg, hostPort)
 		client := &http.Client{Transport: tr, Timeout: timeout}
 		pr, pw := io.Pipe()
 		defer pr.Close()
@@ -107,7 +108,8 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Scheme: "https", Host: hostPort, Opaque: "1.1.1.1:443"},
+			URL:    &url.URL{Host: "1.1.1.1:443"},
+			Host:   "1.1.1.1:443",
 			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
 			Body:   pr,
 		}
@@ -128,7 +130,7 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 	// 3. 探测 HTTP/3 (QUIC) CONNECT
 	go func() {
 		t0 := time.Now()
-		rt := &http3.RoundTripper{TLSClientConfig: tlsCfg}
+		rt := newH3Transport(tlsCfg, hostPort)
 		defer rt.Close()
 		client := &http.Client{Transport: rt, Timeout: timeout}
 		pr, pw := io.Pipe()
@@ -137,7 +139,8 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Scheme: "https", Host: hostPort, Opaque: "1.1.1.1:443"},
+			URL:    &url.URL{Host: "1.1.1.1:443"},
+			Host:   "1.1.1.1:443",
 			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
 			Body:   pr,
 		}
@@ -179,17 +182,21 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 	return *best, nil
 }
 
-func newH2Transport(tlsCfg *tls.Config) *http2.Transport {
+func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 	return &http2.Transport{
 		TLSClientConfig: tlsCfg,
 		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			raw, err := SmartDialContext(ctx, network, addr)
+			dialAddr := proxyHostPort
+			if dialAddr == "" {
+				dialAddr = addr
+			}
+			raw, err := SmartDialContext(ctx, network, dialAddr)
 			if err != nil {
 				return nil, err
 			}
 			c := cfg.Clone()
 			if c.ServerName == "" {
-				if h, _, e := net.SplitHostPort(addr); e == nil {
+				if h, _, e := net.SplitHostPort(dialAddr); e == nil {
 					c.ServerName = h
 				}
 			}
@@ -199,6 +206,19 @@ func newH2Transport(tlsCfg *tls.Config) *http2.Transport {
 				return nil, err
 			}
 			return tlsConn, nil
+		},
+	}
+}
+
+func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTripper {
+	return &http3.RoundTripper{
+		TLSClientConfig: tlsCfg,
+		Dial: func(ctx context.Context, addr string, tlsCfg *tls.Config, quicCfg *quic.Config) (quic.EarlyConnection, error) {
+			dialAddr := proxyHostPort
+			if dialAddr == "" {
+				dialAddr = addr
+			}
+			return SmartDialHTTP3(ctx, dialAddr, tlsCfg, quicCfg)
 		},
 	}
 }
@@ -258,8 +278,8 @@ func StartPureProxy(fallbackURL, authToken string, proto PureProto, insecureTLS 
 		hostPort:  hostPort,
 		authToken: authToken,
 		tlsCfg:    tlsCfg,
-		h2Tr:      newH2Transport(tlsCfg),
-		h3Tr:      &http3.RoundTripper{TLSClientConfig: tlsCfg},
+		h2Tr:      newH2Transport(tlsCfg, hostPort),
+		h3Tr:      newH3Transport(tlsCfg, hostPort),
 		ep:        ep,
 		stack:     s,
 		ctx:       ctx,
@@ -408,7 +428,8 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Scheme: "https", Host: p.hostPort, Opaque: target},
+		URL:    &url.URL{Host: target},
+		Host:   target,
 		Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
 		Body:   pr,
 	}

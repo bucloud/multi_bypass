@@ -307,9 +307,7 @@ class _HomePageState extends State<HomePage> {
           _selectedNode = list.first;
           _nodePriorityCtrl.text = '${list.first['priority'] ?? 100}';
           _nodeWeightCtrl.text = '${list.first['weight'] ?? 100}';
-          if (_h2OverrideCtrl.text.isEmpty) {
-            _h2OverrideCtrl.text = list.first['h2_fallback'] ?? '';
-          }
+          // 切勿用首节点的 h2_fallback 覆盖自定义兜底框，避免多节点切换时串台
         }
       });
     } catch (e) {
@@ -525,6 +523,12 @@ class _HomePageState extends State<HomePage> {
         _addAppLog('成功领取 Peer 槽位 #${lease['slot']}: ${lease['client_ip']}');
         node['client_ip'] = lease['client_ip'];
         node['client_privkey'] = lease['client_privkey'];
+        if ((lease['client_ipv6'] ?? '').toString().isNotEmpty) {
+          node['client_ipv6'] = lease['client_ipv6'];
+        }
+        if ((lease['wg_pubkey'] ?? '').toString().isNotEmpty) {
+          node['wg_pubkey'] = lease['wg_pubkey'];
+        }
       } else {
         _addAppLog('未获取到租约(/api/v1/lease)，将使用节点默认密钥/IP');
       }

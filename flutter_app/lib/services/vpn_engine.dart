@@ -143,8 +143,12 @@ class VpnEngine {
     if (resp.statusCode != 200) {
       throw Exception('节点列表拉取失败: ${resp.statusCode}');
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    return List<Map<String, dynamic>>.from(data['nodes']);
+    final decoded = jsonDecode(resp.body);
+    if (decoded is List) {
+      return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    final data = decoded as Map<String, dynamic>;
+    return List<Map<String, dynamic>>.from(data['nodes'] ?? const []);
   }
 
   Future<Map<String, dynamic>?> leasePeer(String cfApiUrl, String token, String nodeId, String deviceId) async {

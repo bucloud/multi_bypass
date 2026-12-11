@@ -33,13 +33,17 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		f = os.NewFile(uintptr(tunFd), "tun")
 	}
 	r := NewRouter(wl)
+	dnsRewriter := NewDNSRewriter(wl, r, protect, stats)
+	if mgr != nil && mgr.ActiveMode() == ModePureProxy {
+		dnsRewriter.tunnelAllDNS = true
+	}
 	e := &Engine{
 		ctx:      ctx,
 		tunFd:    tunFd,
 		tunFile:  f,
 		mgr:      mgr,
 		router:   r,
-		dns:      NewDNSRewriter(wl, r, protect, stats),
+		dns:      dnsRewriter,
 		stats:    stats,
 		protect:  protect,
 		writeTUN: writeTUN,

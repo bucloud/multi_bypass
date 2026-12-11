@@ -11,7 +11,7 @@ export default {
       return jsonResp({ error: "未绑定 KV (请检查 VPN_KV 或 wg_peers_sg 变量)" }, 500);
     }
 
-    // 1. 获取节点列表：KV 仅管理中心化 node_list_v1，Worker 主动向节点拉取实时状态/公钥并缓存
+    // 1. 获取多节点列表：KV 仅管理中心化 node_list_v1，Worker 主动向各节点拉取实时状态/公钥并缓存
     if (url.pathname === "/api/v1/nodes" && request.method === "GET") {
       const nodes = await loadNodeList(kv);
       if (!nodes.length) {
@@ -41,7 +41,7 @@ export default {
         })
       );
 
-      return new Response(JSON.stringify(enriched), {
+      return new Response(JSON.stringify({ nodes: enriched }), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": "public, max-age=30"
@@ -66,14 +66,24 @@ export default {
       return jsonResp({ nodes: stats });
     }
 
-    // 3. Peer 槽位领取：优先通过节点管理 API 自主分配并缓存，未配置 admin_url 时兼容静态 KV
+    // 3. 按 node_id 精确领取 Peer 槽位（支持多节点独立动态分配 + 静态 KV 兼容）
     if (url.pathname === "/api/v1/lease" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
-      const nodeId = (body.node_id || "sg_01").toString();
-      const deviceId = (body.device_id || "default").toString();
+      const rawNodeId = (body.node_id || "").toString().trim();
+      const deviceId = (body.device_id || "default").toString().trim();
 
       const nodes = await loadNodeList(kv);
-      const targetNode = nodes.find((n) => n.id === nodeId) || nodes[0];
+      let targetNode = null;
+      if (rawNodeId) {
+        targetNode = nodes.find((n) => n.id === rawNodeId);
+        if (!targetNode && nodes.length > 0) {
+          return jsonResp({ error: `节点不存在: ${rawNodeId}` }, 404);
+        }
+      } else {
+        targetNode = nodes[0] || null;
+      }
+
+      const nodeId = (targetNode && targetNode.id) || rawNodeId || "sg_01";
       const adminUrl = ((targetNode && targetNode.admin_url) || "").replace(/\/+$/, "");
       const adminTok = (targetNode && targetNode.admin_token) || "";
 
@@ -105,15 +115,16 @@ export default {
         } catch (_) {}
       }
 
-      // 兼容回退：静态 KV Peer 池
+      // 兼容回退：静态 KV Peer 池（仅当指定 sg_01 时才兜底旧 key，避免多节点串台）
       const candidateKeys = [
         `peers_${nodeId}`,
         nodeId,
         nodeId.replace(/-/g, "_"),
-        nodeId.replace(/-/g, ""),
-        "sg_01",
-        "sg01"
+        nodeId.replace(/-/g, "")
       ];
+      if (nodeId === "sg_01" || nodeId === "sg01") {
+        candidateKeys.push("sg_01", "sg01");
+      }
       let rawPool = null;
       for (const k of candidateKeys) {
         rawPool = await kv.get(k);
@@ -126,7 +137,7 @@ export default {
       const parsed = JSON.parse(rawPool);
       const peers = Array.isArray(parsed) ? parsed : (parsed.peers || []);
       if (!peers.length) {
-        return jsonResp({ error: "Peer 池为空" }, 500);
+        return jsonResp({ error: `节点 ${nodeId} Peer 池为空` }, 500);
       }
 
       const existingRaw = await kv.get(leaseKey);
@@ -137,6 +148,7 @@ export default {
           if (peer) {
             const ip4 = peer.client_ip || peer.address || peer.ip || `10.172.96.${existing.slot + 2}/24`;
             return jsonResp({
+              node_id: nodeId,
               slot: existing.slot,
               client_ip: ip4,
               client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, existing.slot),
@@ -157,6 +169,7 @@ export default {
       } catch (_) {}
       const ip4 = peer.client_ip || peer.address || peer.ip || `10.172.96.${slot + 2}/24`;
       return jsonResp({
+        node_id: nodeId,
         slot,
         client_ip: ip4,
         client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, slot),
