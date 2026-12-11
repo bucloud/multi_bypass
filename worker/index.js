@@ -151,7 +151,7 @@ export default {
               node_id: nodeId,
               slot: existing.slot,
               client_ip: ip4,
-              client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, existing.slot),
+              client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, existing.slot, targetNode && targetNode.wg_subnet6),
               client_privkey: peer.client_privkey || peer.private_key || peer.privkey
             });
           }
@@ -172,7 +172,7 @@ export default {
         node_id: nodeId,
         slot,
         client_ip: ip4,
-        client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, slot),
+        client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, slot, targetNode && targetNode.wg_subnet6),
         client_privkey: peer.client_privkey || peer.private_key || peer.privkey
       });
     }
@@ -225,9 +225,11 @@ function jsonResp(obj, status = 200) {
   });
 }
 
-function deriveIpv6(clientIp, slot) {
+function deriveIpv6(clientIp, slot, subnet6) {
+  const prefix = (subnet6 || "").trim().replace(/:+$/, "");
+  if (!prefix) return "";
   const ip = (clientIp || "").split("/")[0];
   const last = parseInt(ip.split(".").pop(), 10);
   const host = Number.isFinite(last) && last >= 2 && last <= 254 ? last : (slot + 2);
-  return `fd00:10:172:96::${host}/64`;
+  return `${prefix}::${host}/64`;
 }
