@@ -441,7 +441,7 @@ class _HomePageState extends State<HomePage> {
                     }
                   }
                 },
-                child: const Text('下载并安装'),
+                child: Text(Platform.isAndroid ? '下载并安装' : '下载更新包'),
               ),
           ],
         ),
@@ -1245,21 +1245,51 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Multi-Channel VPN')),
-      body: IndexedStack(
-        index: _tabIndex,
-        children: [_buildStatusPage(), _buildConfigPage(), _buildDebugPage()],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.dashboard), label: '状态'),
-          NavigationDestination(icon: Icon(Icons.settings), label: '配置'),
-          NavigationDestination(icon: Icon(Icons.bug_report), label: 'Debug'),
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 760;
+        final pages = Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 920),
+            child: IndexedStack(
+              index: _tabIndex,
+              children: [_buildStatusPage(), _buildConfigPage(), _buildDebugPage()],
+            ),
+          ),
+        );
+        return Scaffold(
+          appBar: AppBar(title: const Text('Multi-Channel VPN')),
+          body: isWide
+              ? Row(
+                  children: [
+                    NavigationRail(
+                      selectedIndex: _tabIndex,
+                      onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                      labelType: NavigationRailLabelType.all,
+                      destinations: const [
+                        NavigationRailDestination(icon: Icon(Icons.dashboard), label: Text('状态')),
+                        NavigationRailDestination(icon: Icon(Icons.settings), label: Text('配置')),
+                        NavigationRailDestination(icon: Icon(Icons.bug_report), label: Text('Debug')),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: pages),
+                  ],
+                )
+              : pages,
+          bottomNavigationBar: isWide
+              ? null
+              : NavigationBar(
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                  destinations: const [
+                    NavigationDestination(icon: Icon(Icons.dashboard), label: '状态'),
+                    NavigationDestination(icon: Icon(Icons.settings), label: '配置'),
+                    NavigationDestination(icon: Icon(Icons.bug_report), label: 'Debug'),
+                  ],
+                ),
+        );
+      },
     );
   }
 }

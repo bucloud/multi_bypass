@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -6,9 +7,133 @@ import 'package:http/http.dart' as http;
 class VpnEngine {
   static const _method = MethodChannel('multivpn/methods');
   static const _events = EventChannel('multivpn/events');
+  static const _desktopBase = 'http://127.0.0.1:17890';
+  static const _envAppVersion = String.fromEnvironment('APP_VERSION', defaultValue: '');
 
-  Stream<Map<String, dynamic>> get statusStream =>
-      _events.receiveBroadcastStream().map((e) => Map<String, dynamic>.from(e));
+  static bool get isDesktop => Platform.isMacOS || Platform.isWindows;
+
+  Stream<Map<String, dynamic>>? _desktopStatusStream;
+
+  Stream<Map<String, dynamic>> get statusStream {
+    if (!isDesktop) {
+      return _events.receiveBroadcastStream().map((e) => Map<String, dynamic>.from(e));
+    }
+    _desktopStatusStream ??= Stream<Map<String, dynamic>>.multi((controller) {
+      String lastState = '';
+      String lastDetail = '';
+      final timer = Timer.periodic(const Duration(seconds: 1), (_) async {
+        try {
+          final resp = await http
+              .get(Uri.parse('$_desktopBase/status'))
+              .timeout(const Duration(seconds: 2));
+          if (resp.statusCode == 200) {
+            final data = jsonDecode(resp.body) as Map<String, dynamic>;
+            final st = (data['state'] ?? 'DISCONNECTED').toString();
+            final dt = (data['detail'] ?? '').toString();
+            if (st != lastState || dt != lastDetail) {
+              lastState = st;
+              lastDetail = dt;
+              controller.add({'state': st, 'detail': dt});
+            }
+          }
+        } catch (_) {}
+      });
+      controller.onCancel = () => timer.cancel();
+    });
+    return _desktopStatusStream!;
+  }
+
+  String _desktopCorePath() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    if (Platform.isMacOS) {
+      final resPath = '${File(Platform.resolvedExecutable).parent.parent.path}/Resources/multivpn-core';
+      if (File(resPath).existsSync()) return resPath;
+      return '$exeDir/multivpn-core';
+    }
+    return '$exeDir\\multivpn-core.exe';
+  }
+
+  Future<Map<String, dynamic>?> _desktopHealth() async {
+    try {
+      final resp = await http
+          .get(Uri.parse('$_desktopBase/health'))
+          .timeout(const Duration(milliseconds: 900));
+      if (resp.statusCode == 200) {
+        return jsonDecode(resp.body) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _ensureDesktopDaemon({bool requireElevated = false}) async {
+    final h = await _desktopHealth();
+    if (h != null && (!requireElevated || h['elevated'] == true)) {
+      return;
+    }
+
+    final corePath = _desktopCorePath();
+    if (!File(corePath).existsSync()) {
+      throw Exception('未找到桌面内核程序: $corePath');
+    }
+
+    if (requireElevated) {
+      if (Platform.isMacOS) {
+        final cmd =
+            'killall multivpn-core 2>/dev/null || true; nohup "${corePath.replaceAll('"', '\\"')}" -listen 127.0.0.1:17890 >/tmp/multivpn-core.log 2>&1 &';
+        final res = await Process.run('osascript', [
+          '-e',
+          'do shell script "${cmd.replaceAll('"', '\\"')}" with administrator privileges',
+        ]);
+        if (res.exitCode != 0) {
+          throw Exception('管理员授权取消或失败: ${res.stderr}');
+        }
+      } else if (Platform.isWindows) {
+        final escaped = corePath.replaceAll("'", "''");
+        final res = await Process.run('powershell', [
+          '-NoProfile',
+          '-Command',
+          "Stop-Process -Name 'multivpn-core' -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '$escaped' -ArgumentList '-listen','127.0.0.1:17890' -Verb RunAs -WindowStyle Hidden",
+        ]);
+        if (res.exitCode != 0) {
+          throw Exception('管理员授权失败: ${res.stderr}');
+        }
+      }
+    } else {
+      await Process.start(
+        corePath,
+        ['-listen', '127.0.0.1:17890'],
+        mode: ProcessStartMode.detached,
+      );
+    }
+
+    for (var i = 0; i < 20; i++) {
+      await Future.delayed(const Duration(milliseconds: 250));
+      final ready = await _desktopHealth();
+      if (ready != null && (!requireElevated || ready['elevated'] == true)) {
+        return;
+      }
+    }
+    throw Exception('桌面内核启动超时，请检查权限或端口 17890');
+  }
+
+  Future<String> _desktopPost(String path, Map<String, dynamic> body, {bool requireElevated = false}) async {
+    await _ensureDesktopDaemon(requireElevated: requireElevated);
+    final resp = await http.post(
+      Uri.parse('$_desktopBase$path'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(body),
+    );
+    if (resp.statusCode >= 400) {
+      throw Exception(resp.body);
+    }
+    return resp.body;
+  }
+
+  Future<String> _desktopGet(String path) async {
+    await _ensureDesktopDaemon();
+    final resp = await http.get(Uri.parse('$_desktopBase$path'));
+    return resp.body;
+  }
 
   Future<List<Map<String, dynamic>>> fetchNodes(String cfApiUrl, String token) async {
     final resp = await http.get(
@@ -40,40 +165,84 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>> testNode(Map<String, dynamic> node) async {
+    if (isDesktop) {
+      final raw = await _desktopPost('/test_node', {'node_json': jsonEncode(node)});
+      return jsonDecode(raw) as Map<String, dynamic>;
+    }
     final raw = await _method.invokeMethod<String>('testNode', jsonEncode(node));
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
   Future<Map<String, dynamic>> getStats() async {
+    if (isDesktop) {
+      try {
+        final raw = await _desktopGet('/stats');
+        return jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        return {};
+      }
+    }
     final raw = await _method.invokeMethod<String>('getStats');
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
   Future<String> getCoreLogs() async {
+    if (isDesktop) {
+      try {
+        return await _desktopGet('/logs');
+      } catch (_) {
+        return '';
+      }
+    }
     return (await _method.invokeMethod<String>('getLogs')) ?? '';
   }
 
   Future<void> clearCoreLogs() async {
+    if (isDesktop) {
+      await _desktopPost('/clear_logs', {});
+      return;
+    }
     await _method.invokeMethod('clearLogs');
   }
 
   Future<Map<String, dynamic>> getNetworkInfo() async {
+    if (isDesktop) {
+      try {
+        final raw = await _desktopGet('/network_info');
+        return jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        return {};
+      }
+    }
     final raw = await _method.invokeMethod<String>('getNetworkInfo');
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
   Future<List<Map<String, dynamic>>> rankNodes(List<Map<String, dynamic>> nodes) async {
+    if (isDesktop) {
+      final raw = await _desktopPost('/rank_nodes', {'nodes_json': jsonEncode(nodes)});
+      final list = jsonDecode(raw) as List;
+      return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
     final raw = await _method.invokeMethod<String>('rankNodes', jsonEncode(nodes));
     final list = jsonDecode(raw ?? '[]') as List;
     return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
   Future<void> resetPenalties() async {
+    if (isDesktop) {
+      await _desktopPost('/reset_penalties', {});
+      return;
+    }
     await _method.invokeMethod('resetPenalties');
   }
 
   Future<String> setTuningConfig(Map<String, dynamic> cfg) async {
     try {
+      if (isDesktop) {
+        await _desktopPost('/tuning', {'cfg_json': jsonEncode(cfg)});
+        return '';
+      }
       return await _method.invokeMethod<String>('setTuningConfig', jsonEncode(cfg)) ?? '';
     } catch (_) {
       return '';
@@ -81,6 +250,14 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>> encryptShareConfig(String apiUrl, String token, int ttlSeconds) async {
+    if (isDesktop) {
+      final raw = await _desktopPost('/share/encrypt', {
+        'api_url': apiUrl,
+        'token': token,
+        'ttl_seconds': ttlSeconds,
+      });
+      return jsonDecode(raw) as Map<String, dynamic>;
+    }
     final raw = await _method.invokeMethod<String>('encryptShareConfig', {
       'api_url': apiUrl,
       'token': token,
@@ -90,6 +267,10 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>> decryptShareConfig(String cipher) async {
+    if (isDesktop) {
+      final raw = await _desktopPost('/share/decrypt', {'cipher': cipher});
+      return jsonDecode(raw) as Map<String, dynamic>;
+    }
     final raw = await _method.invokeMethod<String>('decryptShareConfig', cipher);
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
@@ -104,13 +285,30 @@ class VpnEngine {
   }) async {
     final clientIp = (node['client_ip'] as String?) ?? '10.172.96.2/24';
     final ipOnly = clientIp.split('/').first;
+    final whitelistJson = jsonEncode({
+      'cidrs': whitelistCidrs,
+      'domains': whitelistDomains,
+      'dns_rewrites': dnsRewrites,
+    });
+
+    if (isDesktop) {
+      await _desktopPost(
+        '/start',
+        {
+          'node_json': jsonEncode(node),
+          'whitelist_json': whitelistJson,
+          'client_ip': ipOnly,
+          'excluded_cidrs': whitelistCidrs,
+          'force_mode': forceMode,
+        },
+        requireElevated: true,
+      );
+      return;
+    }
+
     await _method.invokeMethod('start', {
       'node_json': jsonEncode(node),
-      'whitelist_json': jsonEncode({
-        'cidrs': whitelistCidrs,
-        'domains': whitelistDomains,
-        'dns_rewrites': dnsRewrites,
-      }),
+      'whitelist_json': whitelistJson,
       'client_ip': ipOnly,
       'excluded_cidrs': whitelistCidrs,
       'force_mode': forceMode,
@@ -119,6 +317,10 @@ class VpnEngine {
   }
 
   Future<void> disconnect() async {
+    if (isDesktop) {
+      await _desktopPost('/stop', {});
+      return;
+    }
     await _method.invokeMethod('stop');
   }
 
@@ -128,6 +330,7 @@ class VpnEngine {
     required String wifiPolicy,
     required String trustedSsids,
   }) async {
+    if (isDesktop) return;
     try {
       await _method.invokeMethod('setAutoNetworkConfig', {
         'enabled': enabled,
@@ -139,6 +342,7 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>> getAutoNetworkConfig() async {
+    if (isDesktop) return {};
     try {
       final res = await _method.invokeMethod<Map>('getAutoNetworkConfig');
       return Map<String, dynamic>.from(res ?? {});
@@ -148,6 +352,7 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>> getCurrentWifiSsid() async {
+    if (isDesktop) return {'has_perm': false, 'ssid': ''};
     try {
       final res = await _method.invokeMethod<Map>('getCurrentWifiSsid');
       return Map<String, dynamic>.from(res ?? {});
@@ -157,12 +362,19 @@ class VpnEngine {
   }
 
   Future<void> requestLocationPermission() async {
+    if (isDesktop) return;
     try {
       await _method.invokeMethod('requestLocationPermission');
     } catch (_) {}
   }
 
   Future<Map<String, dynamic>> getAppVersion() async {
+    if (isDesktop) {
+      return {
+        'version': _envAppVersion.isNotEmpty ? _envAppVersion : '0.0.12',
+        'build': 1,
+      };
+    }
     try {
       final res = await _method.invokeMethod<Map>('getAppVersion');
       return Map<String, dynamic>.from(res ?? {'version': '0.0.8', 'build': 1});
@@ -177,6 +389,15 @@ class VpnEngine {
     if (idx < 0 || idx + 1 >= v.length) return '';
     final tail = v.substring(idx + 1);
     return tail.split('.').first.toLowerCase();
+  }
+
+  static bool _matchesPlatformAsset(String assetName) {
+    final n = assetName.toLowerCase();
+    if (Platform.isAndroid) return n.endsWith('.apk');
+    if (Platform.isIOS) return n.endsWith('.ipa');
+    if (Platform.isMacOS) return n.endsWith('-macos.zip') || n.endsWith('.dmg');
+    if (Platform.isWindows) return n.endsWith('-windows-x64.zip') || n.endsWith('.exe');
+    return false;
   }
 
   Future<Map<String, dynamic>?> checkGithubUpdate({
@@ -220,7 +441,6 @@ class VpnEngine {
           : tag.replaceFirst(RegExp(r'^v'), '');
       final remoteTail = _extractBranchTail(rawVer);
 
-      // 通道隔离：不带尾巴的正式版只升正式版；带尾巴的分支包只升同尾巴分支包
       if (currentTail.isEmpty) {
         if (isPre || remoteTail.isNotEmpty) continue;
       } else {
@@ -228,10 +448,8 @@ class VpnEngine {
       }
 
       final assets = (rel['assets'] as List?) ?? [];
-      final hasApk = assets.any(
-        (a) => ((a as Map)['name'] ?? '').toString().toLowerCase().endsWith('.apk'),
-      );
-      if (!hasApk) continue;
+      final hasAsset = assets.any((a) => _matchesPlatformAsset(((a as Map)['name'] ?? '').toString()));
+      if (!hasAsset) continue;
       matched = rel;
       matchedVer = rawVer;
       break;
@@ -243,16 +461,13 @@ class VpnEngine {
 
     final tag = (matched['tag_name'] ?? '').toString();
     final assets = (matched['assets'] as List?) ?? [];
-    String? apkUrl;
+    String? assetUrl;
     final hasToken = githubToken != null && githubToken.trim().isNotEmpty;
     for (final a in assets) {
       final m = a as Map;
-      final name = (m['name'] ?? '').toString().toLowerCase();
-      if (name.endsWith('.apk')) {
-        // 私有仓库必须走 API asset url + Accept: application/octet-stream
-        apkUrl = hasToken
-            ? m['url']?.toString()
-            : m['browser_download_url']?.toString();
+      final name = (m['name'] ?? '').toString();
+      if (_matchesPlatformAsset(name)) {
+        assetUrl = hasToken ? m['url']?.toString() : m['browser_download_url']?.toString();
         break;
       }
     }
@@ -261,7 +476,8 @@ class VpnEngine {
       'raw_tag': tag,
       'version': matchedVer,
       'notes': (matched['body'] ?? '').toString(),
-      'apk_url': apkUrl ?? '',
+      'apk_url': assetUrl ?? '',
+      'asset_url': assetUrl ?? '',
       'html_url': (matched['html_url'] ?? '').toString(),
     };
   }
@@ -284,7 +500,10 @@ class VpnEngine {
         throw Exception('下载失败: HTTP ${resp.statusCode}');
       }
       final total = resp.contentLength;
-      final file = File('${Directory.systemTemp.path}/multivpn_update.apk');
+      final ext = Platform.isAndroid
+          ? 'apk'
+          : (Platform.isMacOS ? 'zip' : (Platform.isWindows ? 'zip' : 'ipa'));
+      final file = File('${Directory.systemTemp.path}/multivpn_update.$ext');
       final sink = file.openWrite();
       int received = 0;
       await for (final chunk in resp) {
@@ -296,7 +515,13 @@ class VpnEngine {
       }
       await sink.flush();
       await sink.close();
-      await _method.invokeMethod('installApk', file.path);
+      if (Platform.isAndroid) {
+        await _method.invokeMethod('installApk', file.path);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', ['-R', file.path]);
+      } else if (Platform.isWindows) {
+        await Process.run('explorer.exe', ['/select,', file.path]);
+      }
     } finally {
       client.close();
     }

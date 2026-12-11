@@ -1,0 +1,59 @@
+name: Release Windows
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.0'
+
+      - name: Build multivpn-core.exe & download Wintun
+        shell: pwsh
+        run: |
+          cd go_core
+          go mod tidy
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-s -w -H windowsgui" -o "$env:TEMP\multivpn-core.exe" ./desktop
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "$env:TEMP\wintun.zip"
+          Expand-Archive -Path "$env:TEMP\wintun.zip" -DestinationPath "$env:TEMP\wintun" -Force
+
+      - name: Generate Windows scaffold & build release app
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --org com.example --project-name multi_vpn "$env:TEMP\skel_win"
+          New-Item -ItemType Directory -Force -Path "flutter_app\windows" | Out-Null
+          Copy-Item -Path "$env:TEMP\skel_win\windows\*" -Destination "flutter_app\windows" -Recurse -Force -ErrorAction SilentlyContinue
+          cd flutter_app
+          flutter pub get
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $verName = $env:GITHUB_REF_NAME -replace '^v', ''
+          } else {
+            $verName = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*([^\+\s]+)').Matches[0].Groups[1].Value)
+          }
+          flutter build windows --release --build-name="$verName" --build-number="$env:GITHUB_RUN_NUMBER" --dart-define="APP_VERSION=$verName"
+          $relDir = "build\windows\x64\runner\Release"
+          Copy-Item "$env:TEMP\multivpn-core.exe" "$relDir\multivpn-core.exe" -Force
+          Copy-Item "$env:TEMP\wintun\wintun\bin\amd64\wintun.dll" "$relDir\wintun.dll" -Force
+          Compress-Archive -Path "$relDir\*" -DestinationPath "build\MultiChannelVPN-$verName-windows-x64.zip" -Force
+
+      - name: Publish Windows to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: flutter_app/build/MultiChannelVPN-*-windows-x64.zip
+          generate_release_notes: true

@@ -47,6 +47,7 @@ jobs:
           flutter build ios --config-only --release --no-codesign --build-name="${VER_NAME}" --build-number="${GITHUB_RUN_NUMBER}"
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -sdk iphoneos \
             -derivedDataPath build/ios_derived \
+            TARGETED_DEVICE_FAMILY="1,2" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
             FRAMEWORK_SEARCH_PATHS='$(inherited) "$(SRCROOT)/Frameworks/VpnCore.xcframework/ios-arm64"' \
             OTHER_LDFLAGS='$(inherited) -framework VpnCore' \

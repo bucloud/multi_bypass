@@ -1,0 +1,71 @@
+name: Build Windows
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, dev ]
+    paths:
+      - 'go_core/**'
+      - 'flutter_app/lib/**'
+      - 'flutter_app/windows/**'
+      - 'flutter_app/pubspec.yaml'
+      - '.github/workflows/build-windows.yml'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.0'
+
+      - name: Build multivpn-core.exe & download Wintun
+        shell: pwsh
+        run: |
+          cd go_core
+          go mod tidy
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -ldflags="-s -w -H windowsgui" -o "$env:TEMP\multivpn-core.exe" ./desktop
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "$env:TEMP\wintun.zip"
+          Expand-Archive -Path "$env:TEMP\wintun.zip" -DestinationPath "$env:TEMP\wintun" -Force
+
+      - name: Generate Windows scaffold & build app
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --org com.example --project-name multi_vpn "$env:TEMP\skel_win"
+          New-Item -ItemType Directory -Force -Path "flutter_app\windows" | Out-Null
+          Copy-Item -Path "$env:TEMP\skel_win\windows\*" -Destination "flutter_app\windows" -Recurse -Force -ErrorAction SilentlyContinue
+          cd flutter_app
+          flutter pub get
+          $baseVer = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*([^\+\s]+)').Matches[0].Groups[1].Value)
+          $branchTail = ($env:GITHUB_REF_NAME -replace '[^a-zA-Z0-9]', '-')
+          $verName = "$baseVer-$branchTail.$env:GITHUB_RUN_NUMBER"
+          Add-Content -Path $env:GITHUB_ENV -Value "BRANCH_TAIL=$branchTail"
+          Add-Content -Path $env:GITHUB_ENV -Value "VER_NAME=$verName"
+          flutter build windows --release --build-name="$verName" --build-number="$env:GITHUB_RUN_NUMBER" --dart-define="APP_VERSION=$verName"
+          $relDir = "build\windows\x64\runner\Release"
+          Copy-Item "$env:TEMP\multivpn-core.exe" "$relDir\multivpn-core.exe" -Force
+          Copy-Item "$env:TEMP\wintun\wintun\bin\amd64\wintun.dll" "$relDir\wintun.dll" -Force
+          Compress-Archive -Path "$relDir\*" -DestinationPath "build\MultiChannelVPN-$verName-windows-x64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ env.BRANCH_TAIL }}-x64
+          path: flutter_app/build/MultiChannelVPN-*-windows-x64.zip
+
+      - name: Publish Windows branch pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: branch-${{ env.BRANCH_TAIL }}
+          name: v${{ env.VER_NAME }}
+          prerelease: true
+          make_latest: false
+          files: flutter_app/build/MultiChannelVPN-*-windows-x64.zip
