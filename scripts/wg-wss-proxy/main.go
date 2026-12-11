@@ -306,7 +306,7 @@ func buildTLSConfig(domain, certFile, keyFile, cacheDir string) (*tls.Config, ht
 }
 
 func main() {
-	listen := flag.String("listen", ":443", "HTTPS/H2/H3/WSS dual-stack listen address")
+	listen := flag.String("listen", ":443,:10810", "Comma-separated HTTPS/H2/H3/WSS dual-stack listen addresses")
 	httpAddr := flag.String("http", ":80", "HTTP-01 ACME challenge listen address")
 	domain := flag.String("domain", "", "Domain for Let's Encrypt autocert (e.g. s.private-link.cc.cd)")
 	certFile := flag.String("cert", "", "Optional static TLS cert PEM path")
@@ -350,44 +350,78 @@ func main() {
 		w.WriteHeader(http.StatusNotFound)
 	})
 
-	// 注意：长连接隧道不可设置全局 ReadTimeout/WriteTimeout，否则活跃连接会被误杀
-	tcpSrv := &http.Server{
-		Addr:              *listen,
-		Handler:           mainHandler,
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	_ = http2.ConfigureServer(tcpSrv, &http2.Server{
-		MaxConcurrentStreams: 1024,
-		MaxReadFrameSize:     1 << 20,
-	})
-
-	// 启动 HTTP/3 (UDP) 服务
-	h3Srv := &http3.Server{
-		Addr:      *listen,
-		Handler:   mainHandler,
-		TLSConfig: http3.ConfigureTLSConfig(tlsCfg),
-		QUICConfig: &quic.Config{
-			MaxIncomingStreams: 1024,
-			KeepAlivePeriod:    20 * time.Second,
-		},
-	}
-	go func() {
-		log.Printf("HTTP/3 (UDP) listening on %s", *listen)
-		if h3Err := h3Srv.ListenAndServe(); h3Err != nil {
-			log.Printf("HTTP/3 server stopped: %v", h3Err)
+	var addrs []string
+	for _, a := range strings.Split(*listen, ",") {
+		a = strings.TrimSpace(a)
+		if a != "" {
+			addrs = append(addrs, a)
 		}
-	}()
+	}
+	if len(addrs) == 0 {
+		log.Fatal("no listen addresses specified")
+	}
+
+	h3TLSCfg := http3.ConfigureTLSConfig(tlsCfg)
+	var tcpSrvs []*http.Server
+	var h3Srvs []*http3.Server
+	var srvWG sync.WaitGroup
+
+	for _, addr := range addrs {
+		listenAddr := addr
+		// 注意：长连接隧道不可设置全局 ReadTimeout/WriteTimeout，否则活跃连接会被误杀
+		tcpSrv := &http.Server{
+			Addr:              listenAddr,
+			Handler:           mainHandler,
+			TLSConfig:         tlsCfg,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		_ = http2.ConfigureServer(tcpSrv, &http2.Server{
+			MaxConcurrentStreams: 1024,
+			MaxReadFrameSize:     1 << 20,
+		})
+		tcpSrvs = append(tcpSrvs, tcpSrv)
+
+		h3Srv := &http3.Server{
+			Addr:      listenAddr,
+			Handler:   mainHandler,
+			TLSConfig: h3TLSCfg,
+			QUICConfig: &quic.Config{
+				MaxIncomingStreams: 1024,
+				KeepAlivePeriod:    20 * time.Second,
+			},
+		}
+		h3Srvs = append(h3Srvs, h3Srv)
+
+		srvWG.Add(1)
+		go func() {
+			defer srvWG.Done()
+			log.Printf("Unified Go proxy TCP (H1/WSS + H2) listening on %s", listenAddr)
+			if tErr := tcpSrv.ListenAndServeTLS("", ""); tErr != nil && tErr != http.ErrServerClosed {
+				log.Printf("TCP server %s stopped: %v", listenAddr, tErr)
+			}
+		}()
+
+		go func() {
+			log.Printf("Unified Go proxy UDP (HTTP/3) listening on %s", listenAddr)
+			if h3Err := h3Srv.ListenAndServe(); h3Err != nil {
+				log.Printf("HTTP/3 server %s stopped: %v", listenAddr, h3Err)
+			}
+		}()
+	}
 
 	go func() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
-		_ = h3Srv.Close()
-		_ = tcpSrv.Close()
+		for _, s := range h3Srvs {
+			_ = s.Close()
+		}
+		for _, s := range tcpSrvs {
+			_ = s.Close()
+		}
 	}()
 
-	log.Printf("Unified Go proxy (H1/WSS + H2 + H3) listening on %s (domain=%s wg=%s)", *listen, *domain, *wgTarget)
-	log.Fatal(tcpSrv.ListenAndServeTLS("", ""))
+	log.Printf("Unified Go proxy started on %v (domain=%s wg=%s)", addrs, *domain, *wgTarget)
+	srvWG.Wait()
 }
