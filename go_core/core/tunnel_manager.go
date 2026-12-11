@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"golang.org/x/net/http2"
 )
 
 var ErrAllChannelsUnreachable = errors.New("WireGuard 与 HTTP/2 (WSS) 兜底通道均不可达")
@@ -89,33 +87,11 @@ type TunnelManager struct {
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
-	tr := &http2.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			raw, err := SmartDialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			c := cfg.Clone()
-			if c.ServerName == "" {
-				if h, _, e := net.SplitHostPort(addr); e == nil {
-					c.ServerName = h
-				}
-			}
-			tlsConn := tls.Client(raw, c)
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = raw.Close()
-				return nil, err
-			}
-			return tlsConn, nil
-		},
-	}
 	return &TunnelManager{
 		node:       node,
 		activeMode: ModeWireGuard,
 		lastRttMs:  -1,
 		forceMode:  force,
-		h2Client:   &http.Client{Transport: tr, Timeout: 8 * time.Second},
 		stats:      stats,
 	}
 }
@@ -377,15 +353,22 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	if !strings.Contains(hostPort, ":") {
 		hostPort = net.JoinHostPort(u.Hostname(), "443")
 	}
-	h2Client := &http.Client{
-		Transport: newH2Transport(tlsCfg, hostPort),
-		Timeout:   8 * time.Second,
+	h2Client := m.h2Client
+	reqURL := &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "1.1.1.1:443"}
+	reqHost := ""
+	if h2Client == nil || tlsCfg.InsecureSkipVerify {
+		h2Client = &http.Client{
+			Transport: newH2Transport(tlsCfg, hostPort),
+			Timeout:   8 * time.Second,
+		}
+		reqURL = &url.URL{Host: "1.1.1.1:443"}
+		reqHost = "1.1.1.1:443"
 	}
 
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Host: "1.1.1.1:443"},
-		Host:   "1.1.1.1:443",
+		URL:    reqURL,
+		Host:   reqHost,
 		Header: http.Header{
 			"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
 		},
