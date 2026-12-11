@@ -108,7 +108,7 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Host: "1.1.1.1:443"},
+			URL:    &url.URL{Scheme: "https", Host: "1.1.1.1:443"},
 			Host:   "1.1.1.1:443",
 			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
 			Body:   pr,
@@ -139,7 +139,7 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Host: "1.1.1.1:443"},
+			URL:    &url.URL{Scheme: "https", Host: "1.1.1.1:443"},
 			Host:   "1.1.1.1:443",
 			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
 			Body:   pr,
@@ -428,7 +428,7 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Host: target},
+		URL:    &url.URL{Scheme: "https", Host: target},
 		Host:   target,
 		Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
 		Body:   pr,

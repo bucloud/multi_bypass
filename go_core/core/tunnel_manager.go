@@ -361,7 +361,7 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 			Transport: newH2Transport(tlsCfg, hostPort),
 			Timeout:   8 * time.Second,
 		}
-		reqURL = &url.URL{Host: "1.1.1.1:443"}
+		reqURL = &url.URL{Scheme: "https", Host: "1.1.1.1:443"}
 		reqHost = "1.1.1.1:443"
 	}
 

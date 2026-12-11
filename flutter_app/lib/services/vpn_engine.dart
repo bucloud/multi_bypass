@@ -470,9 +470,19 @@ class VpnEngine {
     for (final a in assets) {
       final m = a as Map;
       final name = (m['name'] ?? '').toString();
-      if (_matchesPlatformAsset(name)) {
+      if (_matchesPlatformAsset(name) && (matchedVer.isEmpty || name.contains(matchedVer))) {
         assetUrl = hasToken ? m['url']?.toString() : m['browser_download_url']?.toString();
         break;
+      }
+    }
+    if (assetUrl == null) {
+      for (final a in assets) {
+        final m = a as Map;
+        final name = (m['name'] ?? '').toString();
+        if (_matchesPlatformAsset(name)) {
+          assetUrl = hasToken ? m['url']?.toString() : m['browser_download_url']?.toString();
+          break;
+        }
       }
     }
     return {
@@ -494,12 +504,24 @@ class VpnEngine {
     final client = HttpClient();
     try {
       final req = await client.getUrl(Uri.parse(url));
+      req.followRedirects = false;
       req.headers.set('User-Agent', 'MultiChannelVPN-Updater');
       if (githubToken != null && githubToken.trim().isNotEmpty) {
         req.headers.set('Authorization', 'Bearer ${githubToken.trim()}');
         req.headers.set('Accept', 'application/octet-stream');
       }
-      final resp = await req.close();
+      var resp = await req.close();
+      for (var hops = 0;
+          hops < 5 && (resp.statusCode == 301 || resp.statusCode == 302 || resp.statusCode == 307 || resp.statusCode == 308);
+          hops++) {
+        final loc = resp.headers.value(HttpHeaders.locationHeader);
+        await resp.drain<void>();
+        if (loc == null || loc.isEmpty) break;
+        final nextReq = await client.getUrl(Uri.parse(loc));
+        nextReq.followRedirects = false;
+        nextReq.headers.set('User-Agent', 'MultiChannelVPN-Updater');
+        resp = await nextReq.close();
+      }
       if (resp.statusCode != 200) {
         throw Exception('下载失败: HTTP ${resp.statusCode}');
       }
