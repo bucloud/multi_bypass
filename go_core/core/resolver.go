@@ -18,6 +18,46 @@ import (
 	"time"
 )
 
+
+var (
+	v6CheckMu   sync.Mutex
+	v6CheckOK   bool
+	v6CheckExp  time.Time
+)
+
+// HasIPv6Connectivity 通过内核路由表快速判断本机是否具备公网 IPv6 出站能力（无发包）
+func HasIPv6Connectivity() bool {
+	v6CheckMu.Lock()
+	defer v6CheckMu.Unlock()
+	if time.Now().Before(v6CheckExp) {
+		return v6CheckOK
+	}
+	ok := false
+	c, err := net.DialTimeout("udp6", "[2001:4860:4860::8888]:53", 300*time.Millisecond)
+	if err == nil {
+		if la, isUDP := c.LocalAddr().(*net.UDPAddr); isUDP && la.IP != nil && !la.IP.IsLoopback() && !la.IP.IsLinkLocalUnicast() {
+			ok = true
+		}
+		_ = c.Close()
+	}
+	v6CheckOK = ok
+	v6CheckExp = time.Now().Add(10 * time.Second)
+	return ok
+}
+
+func filterIPsByStack(ips []string, allowV6 bool) []string {
+	if allowV6 {
+		return ips
+	}
+	out := make([]string, 0, len(ips))
+	for _, s := range ips {
+		if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil && ip.To4() != nil {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 var (
 	dnsCacheMu sync.RWMutex
 	dnsCache   = make(map[string]dnsCacheEntry)
@@ -99,19 +139,25 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 }
 
 func ResolveHostMulti(ctx context.Context, host string) ([]string, error) {
+	allowV6 := HasIPv6Connectivity()
 	dnsCacheMu.RLock()
 	if ent, ok := dnsCache[host]; ok && time.Now().Before(ent.exp) && len(ent.ips) > 0 {
 		dnsCacheMu.RUnlock()
-		return ent.ips, nil
+		if filtered := filterIPsByStack(ent.ips, allowV6); len(filtered) > 0 {
+			return filtered, nil
+		}
+	} else {
+		dnsCacheMu.RUnlock()
 	}
-	dnsCacheMu.RUnlock()
 
 	sysCtx, c1 := context.WithTimeout(ctx, 1500*time.Millisecond)
 	ips, err := net.DefaultResolver.LookupHost(sysCtx, host)
 	c1()
-	if err == nil && len(ips) > 0 {
-		cacheDNS(host, ips)
-		return ips, nil
+	if err == nil {
+		if filtered := filterIPsByStack(ips, allowV6); len(filtered) > 0 {
+			cacheDNS(host, filtered)
+			return filtered, nil
+		}
 	}
 
 	for _, dnsServer := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
@@ -124,10 +170,12 @@ func ResolveHostMulti(ctx context.Context, host string) ([]string, error) {
 		qCtx, c2 := context.WithTimeout(ctx, 2*time.Second)
 		ips, err = r.LookupHost(qCtx, host)
 		c2()
-		if err == nil && len(ips) > 0 {
-			Logf("[dns] 通过 %s 解析 %s -> %v", dnsServer, host, ips)
-			cacheDNS(host, ips)
-			return ips, nil
+		if err == nil {
+			if filtered := filterIPsByStack(ips, allowV6); len(filtered) > 0 {
+				Logf("[dns] 通过 %s 解析 %s -> %v", dnsServer, host, filtered)
+				cacheDNS(host, filtered)
+				return filtered, nil
+			}
 		}
 	}
 

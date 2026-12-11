@@ -23,7 +23,15 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 	if len(node.WGEndpoints) > 0 {
 		hasKeys := node.ClientPrivKey != "" && node.WGPublicKey != ""
 		d := net.Dialer{Timeout: 2500 * time.Millisecond}
+		allowV6 := HasIPv6Connectivity()
 		for _, ep := range node.WGEndpoints {
+			if !allowV6 {
+				if h, _, e := net.SplitHostPort(ep); e == nil {
+					if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {
+						continue
+					}
+				}
+			}
 			if hasKeys {
 				pCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 				rtt, err := ProbeWGHandshake(pCtx, node.ClientPrivKey, node.WGPublicKey, ep)

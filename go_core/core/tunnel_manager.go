@@ -248,8 +248,17 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 	}
 	ch := make(chan probeRes, len(m.node.WGEndpoints))
 	hasKeys := m.node.ClientPrivKey != "" && m.node.WGPublicKey != ""
+	allowV6 := HasIPv6Connectivity()
 	for _, ep := range m.node.WGEndpoints {
 		go func(endpoint string) {
+			if !allowV6 {
+				if h, _, e := net.SplitHostPort(endpoint); e == nil {
+					if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {
+						ch <- probeRes{}
+						return
+					}
+				}
+			}
 			if hasKeys {
 				rtt, err := ProbeWGHandshake(probeCtx, m.node.ClientPrivKey, m.node.WGPublicKey, endpoint)
 				if err != nil {

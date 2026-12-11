@@ -61,7 +61,7 @@ jobs:
           done
           [ -f flutter_app/android/app/build.gradle ] && echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
           [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
-          BUILD_NUM=$((1000 + $(git rev-list --count HEAD)))
+          BUILD_NUM=$((1000 + GITHUB_RUN_NUMBER))
           if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/release-keystore.jks
             KEY_ALIAS=$(keytool -list -keystore /tmp/release-keystore.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | awk -F': ' '/Alias name:|别名:/{print $2; exit}')
