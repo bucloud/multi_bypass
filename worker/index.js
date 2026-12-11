@@ -11,12 +11,37 @@ export default {
       return jsonResp({ error: "未绑定 KV (请检查 VPN_KV 或 wg_peers_sg 变量)" }, 500);
     }
 
+    // 1. 获取节点列表：KV 仅管理中心化 node_list_v1，Worker 主动向节点拉取实时状态/公钥并缓存
     if (url.pathname === "/api/v1/nodes" && request.method === "GET") {
-      const configJson = await kv.get("node_list_v1");
-      if (!configJson) {
+      const nodes = await loadNodeList(kv);
+      if (!nodes.length) {
         return jsonResp({ error: "KV 中未找到 node_list_v1" }, 404);
       }
-      return new Response(configJson, {
+
+      const enriched = await Promise.all(
+        nodes.map(async (node) => {
+          const out = { ...node };
+          const adminUrl = (node.admin_url || "").replace(/\/+$/, "");
+          const adminTok = node.admin_token || "";
+
+          // 绝不向客户端暴露 Worker<->VPS 的管理地址与管理 Token
+          delete out.admin_url;
+          delete out.admin_token;
+
+          if (adminUrl && adminTok) {
+            const st = await fetchAndCacheNodeStatus(kv, node.id, adminUrl, adminTok);
+            if (st) {
+              if (st.wg_pubkey) out.wg_pubkey = st.wg_pubkey;
+              out.total_rx_bytes = st.total_rx_bytes ?? 0;
+              out.total_tx_bytes = st.total_tx_bytes ?? 0;
+              out.active_peers = st.active_peers ?? 0;
+            }
+          }
+          return out;
+        })
+      );
+
+      return new Response(JSON.stringify(enriched), {
         headers: {
           "Content-Type": "application/json; charset=utf-8",
           "Cache-Control": "public, max-age=30"
@@ -24,11 +49,63 @@ export default {
       });
     }
 
+    // 2. 管理员汇总接口：实时查看各节点流量与 Peer 详情
+    if (url.pathname === "/api/v1/admin/stats" && request.method === "GET") {
+      const nodes = await loadNodeList(kv);
+      const stats = await Promise.all(
+        nodes.map(async (node) => {
+          const adminUrl = (node.admin_url || "").replace(/\/+$/, "");
+          const adminTok = node.admin_token || "";
+          if (!adminUrl || !adminTok) {
+            return { id: node.id, name: node.name, managed: false };
+          }
+          const st = await fetchAndCacheNodeStatus(kv, node.id, adminUrl, adminTok, true);
+          return { id: node.id, name: node.name, managed: true, ...(st || { error: "unreachable" }) };
+        })
+      );
+      return jsonResp({ nodes: stats });
+    }
+
+    // 3. Peer 槽位领取：优先通过节点管理 API 自主分配并缓存，未配置 admin_url 时兼容静态 KV
     if (url.pathname === "/api/v1/lease" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const nodeId = (body.node_id || "sg_01").toString();
       const deviceId = (body.device_id || "default").toString();
 
+      const nodes = await loadNodeList(kv);
+      const targetNode = nodes.find((n) => n.id === nodeId) || nodes[0];
+      const adminUrl = ((targetNode && targetNode.admin_url) || "").replace(/\/+$/, "");
+      const adminTok = (targetNode && targetNode.admin_token) || "";
+
+      const leaseKey = `lease_${nodeId}_${deviceId}`;
+      if (adminUrl && adminTok) {
+        const cached = await kv.get(leaseKey);
+        if (cached) {
+          return new Response(cached, { headers: { "Content-Type": "application/json; charset=utf-8" } });
+        }
+        try {
+          const resp = await fetch(`${adminUrl}/admin/lease`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${adminTok}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ device_id: deviceId }),
+            signal: AbortSignal.timeout(5000)
+          });
+          if (resp.ok) {
+            const leaseJson = await resp.text();
+            try {
+              await kv.put(leaseKey, leaseJson, { expirationTtl: 300 });
+            } catch (_) {}
+            return new Response(leaseJson, {
+              headers: { "Content-Type": "application/json; charset=utf-8" }
+            });
+          }
+        } catch (_) {}
+      }
+
+      // 兼容回退：静态 KV Peer 池
       const candidateKeys = [
         `peers_${nodeId}`,
         nodeId,
@@ -43,7 +120,7 @@ export default {
         if (rawPool) break;
       }
       if (!rawPool) {
-        return jsonResp({ error: `未找到 Peer 池 (${candidateKeys.join(",")})` }, 404);
+        return jsonResp({ error: `节点 ${nodeId} 未配置 admin_url 且 KV 无静态 Peer 池` }, 404);
       }
 
       const parsed = JSON.parse(rawPool);
@@ -52,38 +129,17 @@ export default {
         return jsonResp({ error: "Peer 池为空" }, 500);
       }
 
-      const leaseKey = `lease_${nodeId}_${deviceId}`;
-      const existingRaw = await kv.get(leaseKey);
-      if (existingRaw) {
-        const existing = JSON.parse(existingRaw);
-        const peer = peers[existing.slot];
-        if (peer) {
-          return jsonResp({
-            slot: existing.slot,
-            client_ip: peer.client_ip || peer.address || peer.ip || `10.172.96.${existing.slot + 2}/24`,
-            client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(peer.client_ip || peer.address || peer.ip, existing.slot),
-            client_privkey: peer.client_privkey || peer.private_key || peer.privkey
-          });
-        }
-      }
-
       let hash = 0;
       for (let i = 0; i < deviceId.length; i++) {
         hash = ((hash << 5) - hash + deviceId.charCodeAt(i)) | 0;
       }
       const slot = Math.abs(hash) % peers.length;
       const peer = peers[slot];
-
-      try {
-        await kv.put(leaseKey, JSON.stringify({ slot, ts: Date.now() }), {
-          expirationTtl: 600
-        });
-      } catch (_) {}
-
+      const ip4 = peer.client_ip || peer.address || peer.ip || `10.172.96.${slot + 2}/24`;
       return jsonResp({
         slot,
-        client_ip: peer.client_ip || peer.address || peer.ip || `10.172.96.${slot + 2}/24`,
-        client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(peer.client_ip || peer.address || peer.ip, slot),
+        client_ip: ip4,
+        client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, slot),
         client_privkey: peer.client_privkey || peer.private_key || peer.privkey
       });
     }
@@ -91,6 +147,43 @@ export default {
     return new Response("Not Found", { status: 404 });
   }
 };
+
+async function loadNodeList(kv) {
+  const raw = await kv.get("node_list_v1");
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : (parsed.nodes || []);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function fetchAndCacheNodeStatus(kv, nodeId, adminUrl, adminTok, bypassCache = false) {
+  const cacheKey = `node_status_cache_${nodeId}`;
+  if (!bypassCache) {
+    const cached = await kv.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached);
+      } catch (_) {}
+    }
+  }
+  try {
+    const resp = await fetch(`${adminUrl}/admin/status`, {
+      headers: { "Authorization": `Bearer ${adminTok}` },
+      signal: AbortSignal.timeout(3500)
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    try {
+      await kv.put(cacheKey, JSON.stringify(data), { expirationTtl: 60 });
+    } catch (_) {}
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
 
 function jsonResp(obj, status = 200) {
   return new Response(JSON.stringify(obj), {

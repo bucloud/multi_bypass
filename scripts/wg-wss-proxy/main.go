@@ -313,8 +313,24 @@ func main() {
 	keyFile := flag.String("key", "", "Optional static TLS key PEM path")
 	cacheDir := flag.String("cert-dir", "/var/lib/wg-wss-proxy/certs", "Autocert cache directory")
 	wgTarget := flag.String("wg", "127.0.0.1:10808", "WireGuard UDP target")
-	token := flag.String("token", "", "Bearer auth token")
+	token := flag.String("token", "", "Client Bearer auth token")
+	adminToken := flag.String("admin-token", "", "Independent Admin Bearer token for Worker/CLI")
+	wgIface := flag.String("wg-iface", "wg0", "WireGuard interface name")
+	wgSubnet := flag.String("wg-subnet", "10.172.96", "IPv4 /24 prefix for auto peer allocation")
+	wgSubnet6 := flag.String("wg-subnet6", "fd00:10:172:96", "IPv6 /64 prefix for auto peer allocation")
+	dataDir := flag.String("data-dir", "/var/lib/wg-wss-proxy", "Persistent state directory")
+	repoDir := flag.String("repo-dir", "/opt/multi_bypass", "Local git repo path for self-update")
+	selfUpdate := flag.Bool("self-update", false, "Update binary from repo and exit")
 	flag.Parse()
+
+	if *selfUpdate {
+		if err := SelfUpdate(*repoDir); err != nil {
+			log.Fatalf("self-update failed: %v", err)
+		}
+		return
+	}
+
+	wgMgr := NewWGManager(*wgIface, *wgSubnet, *wgSubnet6, *dataDir, *repoDir, *adminToken)
 
 	if *domain == "" && (*certFile == "" || *keyFile == "") {
 		log.Fatal("must specify -domain (for autocert) or -cert & -key")
@@ -345,6 +361,10 @@ func main() {
 		}
 		if r.URL.Path == "/tunnel" {
 			handleTunnelWS(w, r, *wgTarget, *token)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/admin/") {
+			wgMgr.HandleAdmin(w, r)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
