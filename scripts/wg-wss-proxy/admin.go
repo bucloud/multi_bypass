@@ -245,6 +245,20 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		usedSlots := make(map[int]bool)
+		// 兼容老管理方式：把内核 wg0 里已有的静态 Peer IP 也标记为已占用，避免槽位冲突
+		if out, kErr := exec.Command("wg", "show", m.iface, "allowed-ips").Output(); kErr == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				fields := strings.Fields(line)
+				for _, f := range fields[1:] {
+					if strings.HasPrefix(f, m.subnet4+".") {
+						ipPart := strings.Split(strings.TrimPrefix(f, m.subnet4+"."), "/")[0]
+						if hostNum, pErr := strconv.Atoi(ipPart); pErr == nil && hostNum >= 2 && hostNum <= 254 {
+							usedSlots[hostNum-2] = true
+						}
+					}
+				}
+			}
+		}
 		var oldest *PeerRecord
 		for _, p := range m.peers {
 			usedSlots[p.Slot] = true

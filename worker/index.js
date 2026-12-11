@@ -129,12 +129,32 @@ export default {
         return jsonResp({ error: "Peer 池为空" }, 500);
       }
 
+      const existingRaw = await kv.get(leaseKey);
+      if (existingRaw) {
+        try {
+          const existing = JSON.parse(existingRaw);
+          const peer = peers[existing.slot];
+          if (peer) {
+            const ip4 = peer.client_ip || peer.address || peer.ip || `10.172.96.${existing.slot + 2}/24`;
+            return jsonResp({
+              slot: existing.slot,
+              client_ip: ip4,
+              client_ipv6: peer.client_ipv6 || peer.ipv6 || peer.address_v6 || deriveIpv6(ip4, existing.slot),
+              client_privkey: peer.client_privkey || peer.private_key || peer.privkey
+            });
+          }
+        } catch (_) {}
+      }
+
       let hash = 0;
       for (let i = 0; i < deviceId.length; i++) {
         hash = ((hash << 5) - hash + deviceId.charCodeAt(i)) | 0;
       }
       const slot = Math.abs(hash) % peers.length;
       const peer = peers[slot];
+      try {
+        await kv.put(leaseKey, JSON.stringify({ slot, ts: Date.now() }), { expirationTtl: 600 });
+      } catch (_) {}
       const ip4 = peer.client_ip || peer.address || peer.ip || `10.172.96.${slot + 2}/24`;
       return jsonResp({
         slot,
