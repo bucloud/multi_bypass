@@ -82,3 +82,14 @@ func TestDNSRewriteARecord(t *testing.T) {
 		t.Fatalf("expected rewritten IP 0.0.0.0, got %s", ansIP)
 	}
 }
+
+func TestTuningConfigDefaults(t *testing.T) {
+	if err := SetTuningConfigJSON(`{"mtu":1420,"wg_keepalive":20,"wss_conns":6,"tx_queue":8192,"ws_buf_kb":256,"dial_timeout_s":8}`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := GetTuningConfig()
+	if cfg.MTU != 1420 || cfg.WSSConns != 6 || cfg.WSBufferKB != 256 {
+		t.Fatalf("unexpected tuning config: %+v", cfg)
+	}
+	_ = SetTuningConfigJSON(`{}`)
+}

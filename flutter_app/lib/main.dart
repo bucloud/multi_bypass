@@ -76,6 +76,21 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');
   final _nodeWeightCtrl = TextEditingController(text: '100');
+  final _mtuCtrl = TextEditingController(text: '1380');
+  final _keepaliveCtrl = TextEditingController(text: '25');
+  final _wssConnsCtrl = TextEditingController(text: '4');
+  final _txQueueCtrl = TextEditingController(text: '4096');
+  final _wsBufKbCtrl = TextEditingController(text: '128');
+  final _dialTimeoutCtrl = TextEditingController(text: '6');
+
+  Map<String, dynamic> _currentTuningMap() => {
+        'mtu': int.tryParse(_mtuCtrl.text.trim()) ?? 1380,
+        'wg_keepalive': int.tryParse(_keepaliveCtrl.text.trim()) ?? 25,
+        'wss_conns': int.tryParse(_wssConnsCtrl.text.trim()) ?? 4,
+        'tx_queue': int.tryParse(_txQueueCtrl.text.trim()) ?? 4096,
+        'ws_buf_kb': int.tryParse(_wsBufKbCtrl.text.trim()) ?? 128,
+        'dial_timeout_s': int.tryParse(_dialTimeoutCtrl.text.trim()) ?? 6,
+      };
   Map<String, Map<String, int>> _nodePrefs = {};
   final List<String> _appLogs = [];
   String _coreLogs = '';
@@ -154,6 +169,13 @@ class _HomePageState extends State<HomePage> {
       _trustedSsidCtrl.text = prefs.getString('auto_trusted_ssids') ?? '';
       _isSealedApi = prefs.getBool('is_sealed_api') ?? false;
       _sealedApiExp = prefs.getInt('sealed_api_exp') ?? 0;
+      _forceMode = prefs.getInt('force_mode') ?? 0;
+      _mtuCtrl.text = (prefs.getInt('tune_mtu') ?? 1380).toString();
+      _keepaliveCtrl.text = (prefs.getInt('tune_keepalive') ?? 25).toString();
+      _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 4).toString();
+      _txQueueCtrl.text = (prefs.getInt('tune_tx_queue') ?? 4096).toString();
+      _wsBufKbCtrl.text = (prefs.getInt('tune_ws_buf_kb') ?? 128).toString();
+      _dialTimeoutCtrl.text = (prefs.getInt('tune_dial_timeout') ?? 6).toString();
       final rawPrefs = prefs.getString('node_prefs_json');
       if (rawPrefs != null && rawPrefs.isNotEmpty) {
         try {
@@ -162,6 +184,7 @@ class _HomePageState extends State<HomePage> {
         } catch (_) {}
       }
     });
+    await _engine.setTuningConfig(_currentTuningMap());
     await _engine.setAutoNetworkConfig(
       enabled: _autoRuleEnabled,
       onCellular: _autoOnCellular,
@@ -194,6 +217,15 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('auto_trusted_ssids', _trustedSsidCtrl.text.trim());
     await prefs.setBool('is_sealed_api', _isSealedApi);
     await prefs.setInt('sealed_api_exp', _sealedApiExp);
+    await prefs.setInt('force_mode', _forceMode);
+    final tm = _currentTuningMap();
+    await prefs.setInt('tune_mtu', tm['mtu'] as int);
+    await prefs.setInt('tune_keepalive', tm['wg_keepalive'] as int);
+    await prefs.setInt('tune_wss_conns', tm['wss_conns'] as int);
+    await prefs.setInt('tune_tx_queue', tm['tx_queue'] as int);
+    await prefs.setInt('tune_ws_buf_kb', tm['ws_buf_kb'] as int);
+    await prefs.setInt('tune_dial_timeout', tm['dial_timeout_s'] as int);
+    await _engine.setTuningConfig(tm);
     await _engine.setAutoNetworkConfig(
       enabled: _autoRuleEnabled,
       onCellular: _autoOnCellular,
@@ -502,7 +534,8 @@ class _HomePageState extends State<HomePage> {
       });
     }
 
-    _addAppLog('发起连接: node=${node['id']} hasPriv=${(node['client_privkey'] ?? '').toString().isNotEmpty}');
+    await _engine.setTuningConfig(_currentTuningMap());
+    _addAppLog('发起连接: node=${node['id']} mode=$_forceMode hasPriv=${(node['client_privkey'] ?? '').toString().isNotEmpty}');
     await _engine.connect(
       node: node,
       whitelistCidrs: _cidrCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
@@ -1007,13 +1040,72 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 12),
         DropdownButtonFormField<int>(
           value: _forceMode,
-          decoration: const InputDecoration(labelText: '通道测试模式'),
+          decoration: const InputDecoration(labelText: '通道加速模式'),
           items: const [
-            DropdownMenuItem(value: 0, child: Text('自动（WireGuard 优先，不通自动 WSS 兜底）')),
-            DropdownMenuItem(value: 1, child: Text('仅测试 WireGuard')),
-            DropdownMenuItem(value: 2, child: Text('强制走 WSS / HTTP2 代理兜底')),
+            DropdownMenuItem(value: 0, child: Text('自动优选（WireGuard 优先，异常切兜底）')),
+            DropdownMenuItem(value: 1, child: Text('强制 WireGuard（UDP 直连）')),
+            DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS（多链并发加密）')),
+            DropdownMenuItem(value: 3, child: Text('强制纯代理（H3 / H2 / WSS 自动探测择优）')),
           ],
           onChanged: (v) => setState(() => _forceMode = v ?? 0),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.5),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            _forceMode == 0
+                ? '适用场景：日常默认。优先尝试直连 WireGuard UDP（延迟最低、无双重封装）；遇到 UDP 阻断或限速断流时自动切至 WSS 兜底。'
+                : _forceMode == 1
+                    ? '优点：纯 UDP 隧道零 TCP-over-TCP 开销，在未限速 UDP 的优质节点/网络上往往速度最快、延迟最低；缺点：若当前运营商对 UDP 限速（如 2Mbps）或封锁端口则会较慢或连不上（不同节点表现不同）。'
+                    : _forceMode == 2
+                        ? '优点：多链并发 WSS 承载 WireGuard，抗 DPI 阻断最强且支持内层 UDP 转发；缺点：存在轻微双层封装与拥塞控制开销，适合 UDP 被限速但需要全协议兼容的场景。'
+                        : '优点：跳过内层 WireGuard，自动并发探测节点 H3 / H2 / WSS 真实速度并选用最快协议（不迷信 URL 前缀），TCP 爬坡最快、吞吐最高；缺点：仅代理 TCP 流量（DNS 由本地接管），不支持内层非 DNS UDP。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('高级核心参数（性能调优）'),
+          subtitle: Text('MTU=${_mtuCtrl.text} · WSS并发=${_wssConnsCtrl.text} · 队列=${_txQueueCtrl.text} · 缓冲=${_wsBufKbCtrl.text}KB'),
+          children: [
+            Row(children: [
+              Expanded(child: TextField(controller: _mtuCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU (1200-1500)'))),
+              const SizedBox(width: 8),
+              Expanded(child: TextField(controller: _keepaliveCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WG Keepalive (秒)'))),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: TextField(controller: _wssConnsCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发链数 (1-8)'))),
+              const SizedBox(width: 8),
+              Expanded(child: TextField(controller: _txQueueCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列深度'))),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: TextField(controller: _wsBufKbCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 读写缓冲 (KB)'))),
+              const SizedBox(width: 8),
+              Expanded(child: TextField(controller: _dialTimeoutCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '探测/握手超时 (秒)'))),
+            ]),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => setState(() {
+                  _mtuCtrl.text = '1380';
+                  _keepaliveCtrl.text = '25';
+                  _wssConnsCtrl.text = '4';
+                  _txQueueCtrl.text = '4096';
+                  _wsBufKbCtrl.text = '128';
+                  _dialTimeoutCtrl.text = '6';
+                }),
+                icon: const Icon(Icons.restore),
+                label: const Text('恢复默认最优参数'),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
         TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '路由白名单 CIDR（逗号分隔）')),

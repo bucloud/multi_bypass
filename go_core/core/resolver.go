@@ -22,29 +22,69 @@ type dnsCacheEntry struct {
 	exp time.Time
 }
 
-// SmartDialContext 解决 Android/iOS gomobile 环境下 Go 默认 DNS 依赖 /etc/resolv.conf 导致 lookup 失败的问题
+// SmartDialContext 解决 Android/iOS gomobile DNS 依赖 /etc/resolv.conf 失败，并使用 Happy Eyeballs 并发竞速拨号
 func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 6 * time.Second
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 	}
 	if net.ParseIP(host) != nil {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 	}
 
 	ips, err := resolveHostMulti(ctx, host)
 	if err != nil || len(ips) == 0 {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+	}
+
+	if len(ips) == 1 {
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, net.JoinHostPort(ips[0], port))
+	}
+
+	// Happy Eyeballs 并发竞速：避免不可达的 IPv6/IPv4 串行超时拖死握手
+	raceCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	type dialRes struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan dialRes, len(ips))
+	for _, ip := range ips {
+		go func(targetIP string) {
+			d := &net.Dialer{Timeout: timeout}
+			c, dErr := d.DialContext(raceCtx, network, net.JoinHostPort(targetIP, port))
+			select {
+			case ch <- dialRes{conn: c, err: dErr}:
+			default:
+				if c != nil {
+					_ = c.Close()
+				}
+			}
+		}(ip)
 	}
 
 	var lastErr error
-	d := &net.Dialer{Timeout: 4 * time.Second}
-	for _, ip := range ips {
-		c, err := d.DialContext(ctx, network, net.JoinHostPort(ip, port))
-		if err == nil {
-			return c, nil
+	for range ips {
+		select {
+		case <-raceCtx.Done():
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, raceCtx.Err()
+		case r := <-ch:
+			if r.err == nil && r.conn != nil {
+				cancel()
+				return r.conn, nil
+			}
+			if r.err != nil {
+				lastErr = r.err
+			}
 		}
-		lastErr = err
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -60,7 +100,6 @@ func resolveHostMulti(ctx context.Context, host string) ([]string, error) {
 	}
 	dnsCacheMu.RUnlock()
 
-	// 1. 先尝试系统默认解析
 	sysCtx, c1 := context.WithTimeout(ctx, 1500*time.Millisecond)
 	ips, err := net.DefaultResolver.LookupHost(sysCtx, host)
 	c1()
@@ -69,7 +108,6 @@ func resolveHostMulti(ctx context.Context, host string) ([]string, error) {
 		return ips, nil
 	}
 
-	// 2. 回退到直连公共 DNS (1.1.1.1:53 / 8.8.8.8:53)，绕开 Android 无 /etc/resolv.conf 的坑
 	for _, dnsServer := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
 		r := &net.Resolver{
 			PreferGo: true,
@@ -87,7 +125,6 @@ func resolveHostMulti(ctx context.Context, host string) ([]string, error) {
 		}
 	}
 
-	// 3. 兜底使用 DoH (1.1.1.1/dns-query)
 	if dohIPs, dohErr := lookupDoH(ctx, host); dohErr == nil && len(dohIPs) > 0 {
 		Logf("[dns] 通过 DoH 解析 %s -> %v", host, dohIPs)
 		cacheDNS(host, dohIPs)

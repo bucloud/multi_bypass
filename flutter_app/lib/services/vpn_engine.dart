@@ -72,6 +72,14 @@ class VpnEngine {
     await _method.invokeMethod('resetPenalties');
   }
 
+  Future<String> setTuningConfig(Map<String, dynamic> cfg) async {
+    try {
+      return await _method.invokeMethod<String>('setTuningConfig', jsonEncode(cfg)) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<Map<String, dynamic>> encryptShareConfig(String apiUrl, String token, int ttlSeconds) async {
     final raw = await _method.invokeMethod<String>('encryptShareConfig', {
       'api_url': apiUrl,

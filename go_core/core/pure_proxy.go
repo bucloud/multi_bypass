@@ -1,0 +1,470 @@
+package core
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/quic-go/quic-go/http3"
+	"golang.org/x/net/http2"
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/waiter"
+)
+
+type PureProto string
+
+const (
+	PureProtoWSS PureProto = "wss"
+	PureProtoH2  PureProto = "h2"
+	PureProtoH3  PureProto = "h3"
+)
+
+type PureProbeResult struct {
+	Proto PureProto
+	RTTMs int64
+}
+
+// ProbeBestPureProtocol 并发探测 fallback 服务器的 H3 / H2 / WSS 三种纯代理协议，以实际探测结果（最快可达）为准
+func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, insecureTLS bool) (PureProbeResult, error) {
+	u, err := url.Parse(strings.TrimSpace(fallbackURL))
+	if err != nil {
+		return PureProbeResult{}, fmt.Errorf("兜底地址格式错误: %w", err)
+	}
+	hostPort := u.Host
+	if !strings.Contains(hostPort, ":") {
+		hostPort = net.JoinHostPort(u.Hostname(), "443")
+	}
+	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
+
+	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+	pCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	type probeOutcome struct {
+		proto PureProto
+		rtt   int64
+		err   error
+	}
+	ch := make(chan probeOutcome, 3)
+
+	// 1. 探测 WSS
+	go func() {
+		t0 := time.Now()
+		wsURL := *u
+		wsURL.Scheme = "wss"
+		wsURL.Path = "/tunnel"
+		q := wsURL.Query()
+		q.Set("target", "probe")
+		q.Del("insecure")
+		q.Del("skip_verify")
+		wsURL.RawQuery = q.Encode()
+
+		bufBytes := GetTuningConfig().WSBufferKB * 1024
+		dialer := websocket.Dialer{
+			NetDialContext:   SmartDialContext,
+			HandshakeTimeout: timeout,
+			ReadBufferSize:   bufBytes,
+			WriteBufferSize:  bufBytes,
+			TLSClientConfig:  tlsCfg,
+		}
+		hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
+		c, _, wErr := dialer.DialContext(pCtx, wsURL.String(), hdr)
+		if wErr != nil {
+			ch <- probeOutcome{proto: PureProtoWSS, err: wErr}
+			return
+		}
+		_ = c.Close()
+		ch <- probeOutcome{proto: PureProtoWSS, rtt: time.Since(t0).Milliseconds()}
+	}()
+
+	// 2. 探测 HTTP/2 CONNECT
+	go func() {
+		t0 := time.Now()
+		tr := newH2Transport(tlsCfg)
+		client := &http.Client{Transport: tr, Timeout: timeout}
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
+
+		req := &http.Request{
+			Method: http.MethodConnect,
+			URL:    &url.URL{Scheme: "https", Host: hostPort, Opaque: "1.1.1.1:443"},
+			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
+			Body:   pr,
+		}
+		req = req.WithContext(pCtx)
+		resp, hErr := client.Do(req)
+		if hErr != nil {
+			ch <- probeOutcome{proto: PureProtoH2, err: hErr}
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			ch <- probeOutcome{proto: PureProtoH2, err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+			return
+		}
+		ch <- probeOutcome{proto: PureProtoH2, rtt: time.Since(t0).Milliseconds()}
+	}()
+
+	// 3. 探测 HTTP/3 (QUIC) CONNECT
+	go func() {
+		t0 := time.Now()
+		rt := &http3.RoundTripper{TLSClientConfig: tlsCfg}
+		defer rt.Close()
+		client := &http.Client{Transport: rt, Timeout: timeout}
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
+
+		req := &http.Request{
+			Method: http.MethodConnect,
+			URL:    &url.URL{Scheme: "https", Host: hostPort, Opaque: "1.1.1.1:443"},
+			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + authToken}},
+			Body:   pr,
+		}
+		req = req.WithContext(pCtx)
+		resp, qErr := client.Do(req)
+		if qErr != nil {
+			ch <- probeOutcome{proto: PureProtoH3, err: qErr}
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			ch <- probeOutcome{proto: PureProtoH3, err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+			return
+		}
+		ch <- probeOutcome{proto: PureProtoH3, rtt: time.Since(t0).Milliseconds()}
+	}()
+
+	var best *PureProbeResult
+	var errs []string
+	summary := make([]string, 0, 3)
+	for i := 0; i < 3; i++ {
+		r := <-ch
+		if r.err == nil {
+			summary = append(summary, fmt.Sprintf("%s=%dms", r.proto, r.rtt))
+			if best == nil || r.rtt < best.RTTMs {
+				best = &PureProbeResult{Proto: r.proto, RTTMs: r.rtt}
+			}
+		} else {
+			summary = append(summary, fmt.Sprintf("%s=失败(%v)", r.proto, r.err))
+			errs = append(errs, fmt.Sprintf("%s: %v", r.proto, r.err))
+		}
+	}
+
+	if best == nil {
+		Logf("[pure] 协议探测全军覆没: %s", strings.Join(summary, " | "))
+		return PureProbeResult{}, errors.New("纯代理 H3/H2/WSS 均不可达: " + strings.Join(errs, "; "))
+	}
+	Logf("[pure] 协议探测: %s -> 选用 %s (%dms)", strings.Join(summary, " | "), strings.ToUpper(string(best.Proto)), best.RTTMs)
+	return *best, nil
+}
+
+func newH2Transport(tlsCfg *tls.Config) *http2.Transport {
+	return &http2.Transport{
+		TLSClientConfig: tlsCfg,
+		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+			raw, err := SmartDialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			c := cfg.Clone()
+			if c.ServerName == "" {
+				if h, _, e := net.SplitHostPort(addr); e == nil {
+					c.ServerName = h
+				}
+			}
+			tlsConn := tls.Client(raw, c)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			return tlsConn, nil
+		},
+	}
+}
+
+// PureProxyTunnel 基于 gVisor 用户态协议栈的无 WG 纯套转代理（支持 H3 / H2 / WSS）
+type PureProxyTunnel struct {
+	proto      PureProto
+	baseURL    *url.URL
+	hostPort   string
+	authToken  string
+	tlsCfg     *tls.Config
+	h2Tr       *http2.Transport
+	h3Tr       *http3.RoundTripper
+	ep         *channel.Endpoint
+	stack      *stack.Stack
+	ctx        context.Context
+	cancel     context.CancelFunc
+	once       sync.Once
+	closed     atomic.Bool
+	lastRxUnix atomic.Int64
+}
+
+func StartPureProxy(fallbackURL, authToken string, proto PureProto, insecureTLS bool, onRx func([]byte)) (*PureProxyTunnel, error) {
+	u, err := url.Parse(strings.TrimSpace(fallbackURL))
+	if err != nil {
+		return nil, err
+	}
+	hostPort := u.Host
+	if !strings.Contains(hostPort, ":") {
+		hostPort = net.JoinHostPort(u.Hostname(), "443")
+	}
+	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
+	cfg := GetTuningConfig()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ep := channel.New(1024, uint32(cfg.MTU), "")
+	s := stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
+	})
+	if tcpipErr := s.CreateNIC(1, ep); tcpipErr != nil {
+		cancel()
+		return nil, fmt.Errorf("创建虚拟网卡失败: %v", tcpipErr)
+	}
+	_ = s.SetPromiscuousMode(1, true)
+	_ = s.SetSpoofing(1, true)
+	sackOpt := tcpip.TCPSACKEnabled(true)
+	_ = s.SetTransportProtocolOption(tcp.ProtocolNumber, &sackOpt)
+	s.SetRouteTable([]tcpip.Route{
+		{Destination: header.IPv4EmptySubnet, NIC: 1},
+		{Destination: header.IPv6EmptySubnet, NIC: 1},
+	})
+
+	pt := &PureProxyTunnel{
+		proto:     proto,
+		baseURL:   u,
+		hostPort:  hostPort,
+		authToken: authToken,
+		tlsCfg:    tlsCfg,
+		h2Tr:      newH2Transport(tlsCfg),
+		h3Tr:      &http3.RoundTripper{TLSClientConfig: tlsCfg},
+		ep:        ep,
+		stack:     s,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+	pt.lastRxUnix.Store(time.Now().Unix())
+
+	tcpFwd := tcp.NewForwarder(s, 0, 2048, func(r *tcp.ForwarderRequest) {
+		var wq waiter.Queue
+		tcpEP, fErr := r.CreateEndpoint(&wq)
+		if fErr != nil {
+			r.Complete(true)
+			return
+		}
+		r.Complete(false)
+		id := r.ID()
+		target := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
+		clientConn := gonet.NewTCPConn(&wq, tcpEP)
+		go pt.bridgeTCPConn(clientConn, target)
+	})
+	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
+
+	// 从 gVisor 读取回包写回手机 TUN
+	go func() {
+		for {
+			pkt := ep.ReadContext(ctx)
+			if pkt == nil {
+				return
+			}
+			v := pkt.ToView()
+			raw := v.AsSlice()
+			if len(raw) > 0 && onRx != nil {
+				cp := make([]byte, len(raw))
+				copy(cp, raw)
+				pt.lastRxUnix.Store(time.Now().Unix())
+				onRx(cp)
+			}
+			v.Release()
+			pkt.DecRef()
+		}
+	}()
+
+	Logf("[pure] 纯代理隧道已启动 proto=%s server=%s mtu=%d", strings.ToUpper(string(proto)), u.Host, cfg.MTU)
+	return pt, nil
+}
+
+func (p *PureProxyTunnel) PushPacket(pkt []byte) {
+	if p == nil || p.closed.Load() || len(pkt) < 20 {
+		return
+	}
+	var netProto tcpip.NetworkProtocolNumber
+	switch pkt[0] >> 4 {
+	case 4:
+		netProto = header.IPv4ProtocolNumber
+	case 6:
+		netProto = header.IPv6ProtocolNumber
+	default:
+		return
+	}
+	cp := make([]byte, len(pkt))
+	copy(cp, pkt)
+	pb := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		Payload: buffer.MakeWithData(cp),
+	})
+	p.ep.InjectInbound(netProto, pb)
+	pb.DecRef()
+}
+
+func (p *PureProxyTunnel) bridgeTCPConn(local net.Conn, target string) {
+	defer local.Close()
+
+	switch p.proto {
+	case PureProtoWSS:
+		p.bridgeViaWSS(local, target)
+	case PureProtoH3:
+		p.bridgeViaHTTPConnect(local, target, true)
+	default:
+		p.bridgeViaHTTPConnect(local, target, false)
+	}
+}
+
+func (p *PureProxyTunnel) bridgeViaWSS(local net.Conn, target string) {
+	wsURL := *p.baseURL
+	wsURL.Scheme = "wss"
+	wsURL.Path = "/tunnel"
+	q := wsURL.Query()
+	q.Set("target", target)
+	q.Del("insecure")
+	q.Del("skip_verify")
+	wsURL.RawQuery = q.Encode()
+
+	cfg := GetTuningConfig()
+	bufBytes := cfg.WSBufferKB * 1024
+	dialer := websocket.Dialer{
+		NetDialContext:   SmartDialContext,
+		HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
+		ReadBufferSize:   bufBytes,
+		WriteBufferSize:  bufBytes,
+		TLSClientConfig:  p.tlsCfg,
+	}
+	hdr := http.Header{"Authorization": []string{"Bearer " + p.authToken}}
+	ws, _, err := dialer.DialContext(p.ctx, wsURL.String(), hdr)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		for {
+			n, rErr := local.Read(buf)
+			if n > 0 {
+				if wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+					return
+				}
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			mt, data, rErr := ws.ReadMessage()
+			if rErr != nil {
+				return
+			}
+			if mt == websocket.BinaryMessage && len(data) > 0 {
+				if _, wErr := local.Write(data); wErr != nil {
+					return
+				}
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, useH3 bool) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	req := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Scheme: "https", Host: p.hostPort, Opaque: target},
+		Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
+		Body:   pr,
+	}
+	req = req.WithContext(p.ctx)
+
+	var resp *http.Response
+	var err error
+	if useH3 {
+		resp, err = p.h3Tr.RoundTrip(req)
+	} else {
+		resp, err = p.h2Tr.RoundTrip(req)
+	}
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(pw, local)
+		_ = pw.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(local, resp.Body)
+	}()
+	wg.Wait()
+}
+
+func (p *PureProxyTunnel) IsClosed() bool {
+	if p == nil {
+		return true
+	}
+	return p.closed.Load()
+}
+
+func (p *PureProxyTunnel) Close() {
+	if p == nil {
+		return
+	}
+	p.once.Do(func() {
+		p.closed.Store(true)
+		p.cancel()
+		if p.ep != nil {
+			p.ep.Close()
+		}
+		if p.stack != nil {
+			p.stack.Close()
+		}
+		if p.h3Tr != nil {
+			_ = p.h3Tr.Close()
+		}
+	})
+}

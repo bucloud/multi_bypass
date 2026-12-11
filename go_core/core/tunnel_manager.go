@@ -28,6 +28,7 @@ const (
 	ForceAuto ForceMode = iota
 	ForceWireGuard
 	ForceHTTP2
+	ForcePureProxy
 )
 
 type NodeConfig struct {
@@ -51,6 +52,7 @@ const (
 	ModeWireGuard ChannelMode = iota
 	ModeHTTP2Fallback
 	ModeFailed
+	ModePureProxy
 )
 
 func (c ChannelMode) String() string {
@@ -59,6 +61,8 @@ func (c ChannelMode) String() string {
 		return "WIRE_GUARD"
 	case ModeHTTP2Fallback:
 		return "HTTP2_FALLBACK"
+	case ModePureProxy:
+		return "PURE_PROXY"
 	default:
 		return "FAILED"
 	}
@@ -76,9 +80,12 @@ type TunnelManager struct {
 	aliveEndpoints []string
 	wgTunnel       *WGTunnel
 	wssTunnel      *WSSTunnel
+	pureProxy      *PureProxyTunnel
+	pureProto      PureProto
 	fastMode       atomic.Int32
 	fastWG         atomic.Pointer[WGTunnel]
 	fastWSS        atomic.Pointer[WSSTunnel]
+	fastPure       atomic.Pointer[PureProxyTunnel]
 }
 
 func NewTunnelManager(node NodeConfig, stats *TrafficStats, force ForceMode) *TunnelManager {
@@ -148,6 +155,17 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		m.activeEndpoint = m.aliveEndpoints[0]
 		return nil
 	}
+	if m.activeMode == ModePureProxy {
+		pt, err := StartPureProxy(m.node.H2Fallback, m.node.AuthToken, m.pureProto, m.node.H2Insecure, onRx)
+		if err != nil {
+			Logf("[mgr] StartPureProxy 失败: %v", err)
+			return err
+		}
+		m.pureProxy = pt
+		m.fastPure.Store(pt)
+		m.fastMode.Store(int32(ModePureProxy))
+		return nil
+	}
 	if m.activeMode == ModeHTTP2Fallback {
 		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure, nil)
 		if err != nil {
@@ -175,10 +193,13 @@ func (m *TunnelManager) Close() {
 	m.mu.Lock()
 	wg := m.wgTunnel
 	wss := m.wssTunnel
+	pure := m.pureProxy
 	m.wgTunnel = nil
 	m.wssTunnel = nil
+	m.pureProxy = nil
 	m.fastWG.Store(nil)
 	m.fastWSS.Store(nil)
+	m.fastPure.Store(nil)
 	m.mu.Unlock()
 	if wg != nil {
 		wg.Close()
@@ -186,9 +207,25 @@ func (m *TunnelManager) Close() {
 	if wss != nil {
 		wss.Close()
 	}
+	if pure != nil {
+		pure.Close()
+	}
 }
 
 func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, error) {
+	if m.forceMode == ForcePureProxy {
+		res, err := ProbeBestPureProtocol(ctx, m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure)
+		if err != nil {
+			m.activeMode = ModeFailed
+			return ModeFailed, err
+		}
+		m.activeMode = ModePureProxy
+		m.pureProto = res.Proto
+		m.activeEndpoint = fmt.Sprintf("%s [%s]", m.node.H2Fallback, strings.ToUpper(string(res.Proto)))
+		m.lastRttMs = res.RTTMs
+		return ModePureProxy, nil
+	}
+
 	if m.forceMode != ForceHTTP2 {
 		if alive, rtt := m.probeWireGuardChannels(ctx); len(alive) > 0 {
 			m.aliveEndpoints = alive
@@ -367,6 +404,12 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 }
 
 func (m *TunnelManager) ForwardPacket(pkt []byte) {
+	if ChannelMode(m.fastMode.Load()) == ModePureProxy {
+		if pure := m.fastPure.Load(); pure != nil {
+			pure.PushPacket(pkt)
+		}
+		return
+	}
 	// WG-over-WSS 模式下同样必须先经过 WGTunnel 加密，再由本地 UDP 转发至 WSSTunnel
 	if wg := m.fastWG.Load(); wg != nil {
 		wg.SendPacket(pkt)
@@ -378,8 +421,12 @@ func (m *TunnelManager) NeedsReconnect() bool {
 	mode := m.activeMode
 	wg := m.wgTunnel
 	wss := m.wssTunnel
+	pure := m.pureProxy
 	m.mu.RUnlock()
 
+	if mode == ModePureProxy {
+		return pure == nil || pure.IsClosed()
+	}
 	if mode == ModeHTTP2Fallback {
 		return wss == nil || wss.IsClosed()
 	}

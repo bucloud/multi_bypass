@@ -70,6 +70,13 @@ func ClearLogs()                             { core.ClearLogs() }
 func GetDeviceNetworkInfoJSON() string       { return core.GetDeviceNetworkInfoJSON() }
 func RankNodesJSON(nodesJSON string) string  { return core.RankNodesJSON(nodesJSON) }
 func ResetPenalties()                        { core.ResetNodePenalties() }
+func SetTuningConfig(cfgJSON string) string {
+	if err := core.SetTuningConfigJSON(cfgJSON); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+func GetTuningConfig() string { return core.GetTuningConfigJSON() }
 func EncryptShareConfig(apiURL, token string, ttlSeconds int64) string {
 	return core.EncryptShareConfigJSON(apiURL, token, ttlSeconds)
 }

@@ -152,6 +152,11 @@ class MainActivity : FlutterActivity() {
                         val nodesJson = call.arguments as? String ?: "[]"
                         result.success(Mobile.rankNodesJSON(nodesJson))
                     }
+                    "setTuningConfig" -> {
+                        val cfgJson = call.arguments as? String ?: "{}"
+                        val err = Mobile.setTuningConfig(cfgJson)
+                        result.success(err ?: "")
+                    }
                     "resetPenalties" -> {
                         Mobile.resetPenalties()
                         result.success(true)

@@ -1,12 +1,15 @@
 package core
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,7 +25,7 @@ func buildFallbackTLSConfig(u *url.URL, insecureFlag bool) *tls.Config {
 }
 
 type WSSTunnel struct {
-	conn      *websocket.Conn
+	conns     []*websocket.Conn
 	udpConn   net.PacketConn
 	localAddr string
 	peerMu    sync.RWMutex
@@ -30,8 +33,8 @@ type WSSTunnel struct {
 	txChan    chan []byte
 	done      chan struct{}
 	once      sync.Once
-	closed    bool
-	mu        sync.Mutex
+	closed    atomic.Bool
+	activeCnt atomic.Int32
 }
 
 func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]byte)) (*WSSTunnel, error) {
@@ -40,7 +43,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		return nil, err
 	}
 	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
-	if u.Scheme == "https" {
+	if u.Scheme == "https" || u.Scheme == "h3" {
 		u.Scheme = "wss"
 	} else if u.Scheme == "http" {
 		u.Scheme = "ws"
@@ -52,41 +55,74 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 	q.Del("skip_verify")
 	u.RawQuery = q.Encode()
 
+	cfg := GetTuningConfig()
+	bufBytes := cfg.WSBufferKB * 1024
 	dialer := websocket.Dialer{
 		NetDialContext:   SmartDialContext,
-		HandshakeTimeout: 6 * time.Second,
-		ReadBufferSize:   65536,
-		WriteBufferSize:  65536,
+		HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
+		ReadBufferSize:   bufBytes,
+		WriteBufferSize:  bufBytes,
 		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
-	c, _, err := dialer.Dial(u.String(), hdr)
-	if err != nil {
-		return nil, err
+
+	// 并发建立多条 WSS 连接（默认 4 条），避免单条 TCP 慢启动和队头阻塞
+	targetConns := cfg.WSSConns
+	type dialRes struct {
+		c   *websocket.Conn
+		err error
+	}
+	ch := make(chan dialRes, targetConns)
+	for i := 0; i < targetConns; i++ {
+		go func() {
+			c, _, dErr := dialer.Dial(u.String(), hdr)
+			ch <- dialRes{c: c, err: dErr}
+		}()
+	}
+
+	var conns []*websocket.Conn
+	var lastErr error
+	for i := 0; i < targetConns; i++ {
+		r := <-ch
+		if r.err == nil && r.c != nil {
+			conns = append(conns, r.c)
+		} else if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	if len(conns) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, errors.New("无法建立 WSS 隧道连接")
 	}
 
 	udpConn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
-		_ = c.Close()
+		for _, c := range conns {
+			_ = c.Close()
+		}
 		return nil, err
 	}
 	localAddr := udpConn.LocalAddr().String()
-	Logf("[wss] WG-over-WSS 隧道已连接 -> %s (local=%s)", u.String(), localAddr)
+	Logf("[wss] WG-over-WSS 多链隧道已连接 (%d/%d 条) -> %s (local=%s)",
+		len(conns), targetConns, u.String(), localAddr)
 
 	wt := &WSSTunnel{
-		conn:      c,
+		conns:     conns,
 		udpConn:   udpConn,
 		localAddr: localAddr,
-		txChan:    make(chan []byte, 2048),
+		txChan:    make(chan []byte, cfg.TxQueueSize),
 		done:      make(chan struct{}),
 	}
+	wt.activeCnt.Store(int32(len(conns)))
 
-	// 本地 WireGuard UDP -> WebSocket 发送队列
+	// 本地 WireGuard UDP -> 共享发送队列
 	go func() {
 		buf := make([]byte, 2048)
 		for {
-			n, addr, err := wt.udpConn.ReadFrom(buf)
-			if err != nil {
+			n, addr, rErr := wt.udpConn.ReadFrom(buf)
+			if rErr != nil {
 				wt.Close()
 				return
 			}
@@ -106,44 +142,52 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		}
 	}()
 
-	// WebSocket 发送协程
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-wt.done:
-				return
-			case pkt := <-wt.txChan:
-				if err := wt.conn.WriteMessage(websocket.BinaryMessage, pkt); err != nil {
-					wt.Close()
+	// 每条 WSS 连接独立发送与接收协程
+	for idx, c := range conns {
+		connIdx := idx
+		ws := c
+
+		go func() {
+			ticker := time.NewTicker(25 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-wt.done:
+					return
+				case pkt := <-wt.txChan:
+					if wErr := ws.WriteMessage(websocket.BinaryMessage, pkt); wErr != nil {
+						if wt.activeCnt.Add(-1) <= 0 {
+							wt.Close()
+						}
+						return
+					}
+				case <-ticker.C:
+					_ = ws.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+				}
+			}
+		}()
+
+		go func() {
+			for {
+				msgType, data, rErr := ws.ReadMessage()
+				if rErr != nil {
+					Logf("[wss#%d] 读流结束: %v", connIdx, rErr)
+					if wt.activeCnt.Add(-1) <= 0 {
+						wt.Close()
+					}
 					return
 				}
-			case <-ticker.C:
-				_ = wt.conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
-			}
-		}
-	}()
-
-	// WebSocket 接收 -> 本地 WireGuard UDP
-	go func() {
-		for {
-			msgType, data, err := wt.conn.ReadMessage()
-			if err != nil {
-				Logf("[wss] 读流结束: %v", err)
-				wt.Close()
-				return
-			}
-			if msgType == websocket.BinaryMessage && len(data) > 0 {
-				wt.peerMu.RLock()
-				pa := wt.peerAddr
-				wt.peerMu.RUnlock()
-				if pa != nil {
-					_, _ = wt.udpConn.WriteTo(data, pa)
+				if msgType == websocket.BinaryMessage && len(data) > 0 {
+					wt.peerMu.RLock()
+					pa := wt.peerAddr
+					wt.peerMu.RUnlock()
+					if pa != nil {
+						_, _ = wt.udpConn.WriteTo(data, pa)
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	return wt, nil
 }
@@ -156,7 +200,7 @@ func (w *WSSTunnel) LocalEndpoint() string {
 }
 
 func (w *WSSTunnel) SendPacket(pkt []byte) {
-	if w == nil {
+	if w == nil || w.closed.Load() {
 		return
 	}
 	cp := make([]byte, len(pkt))
@@ -171,9 +215,7 @@ func (w *WSSTunnel) IsClosed() bool {
 	if w == nil {
 		return true
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.closed
+	return w.closed.Load() || w.activeCnt.Load() <= 0
 }
 
 func (w *WSSTunnel) Close() {
@@ -181,13 +223,15 @@ func (w *WSSTunnel) Close() {
 		return
 	}
 	w.once.Do(func() {
-		w.mu.Lock()
-		w.closed = true
-		w.mu.Unlock()
+		w.closed.Store(true)
 		close(w.done)
 		if w.udpConn != nil {
 			_ = w.udpConn.Close()
 		}
-		_ = w.conn.Close()
+		for _, c := range w.conns {
+			if c != nil {
+				_ = c.Close()
+			}
+		}
 	})
 }

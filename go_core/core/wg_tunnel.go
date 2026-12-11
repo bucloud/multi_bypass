@@ -41,7 +41,7 @@ func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 	ev := make(chan tun.Event, 1)
 	ev <- tun.EventUp
 	vt := &VirtualTUN{
-		txChan: make(chan *pooledPkt, 4096),
+		txChan: make(chan *pooledPkt, GetTuningConfig().TxQueueSize),
 		done:   make(chan struct{}),
 		events: ev,
 		onRx:   onRx,
@@ -51,7 +51,7 @@ func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 }
 
 func (v *VirtualTUN) File() *os.File           { return nil }
-func (v *VirtualTUN) MTU() (int, error)        { return 1380, nil }
+func (v *VirtualTUN) MTU() (int, error)        { return GetTuningConfig().MTU, nil }
 func (v *VirtualTUN) Name() (string, error)    { return "utun-wg", nil }
 func (v *VirtualTUN) Events() <-chan tun.Event { return v.events }
 func (v *VirtualTUN) BatchSize() int           { return 64 }
@@ -166,8 +166,8 @@ func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byt
 	dev := device.NewDevice(vtun, conn.NewDefaultBind(), logger)
 
 	ipc := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
-		privHex, pubHex, endpoint,
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=%d\n",
+		privHex, pubHex, endpoint, GetTuningConfig().WGKeepaliveSec,
 	)
 	if err := dev.IpcSet(ipc); err != nil {
 		dev.Close()
