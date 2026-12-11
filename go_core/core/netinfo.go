@@ -1,8 +1,14 @@
 package core
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,11 +22,13 @@ type InterfaceInfo struct {
 }
 
 type DeviceNetworkInfo struct {
-	OutboundIPv4 string          `json:"outbound_ipv4"`
-	OutboundIPv6 string          `json:"outbound_ipv6"`
-	IPv6Ready    bool            `json:"ipv6_ready"`
-	Interfaces   []InterfaceInfo `json:"interfaces"`
-	UpdatedAt    string          `json:"updated_at"`
+	OutboundIPv4     string          `json:"outbound_ipv4"`
+	OutboundIPv6     string          `json:"outbound_ipv6"`
+	IPv6Ready        bool            `json:"ipv6_ready"`
+	DefaultGatewayV4 string          `json:"default_gateway_v4"`
+	Routes           []string        `json:"routes"`
+	Interfaces       []InterfaceInfo `json:"interfaces"`
+	UpdatedAt        string          `json:"updated_at"`
 }
 
 func probeOutboundIP(network, target string) string {
@@ -36,6 +44,66 @@ func probeOutboundIP(network, target string) string {
 	return ""
 }
 
+func readSystemRoutes() (gwV4 string, routes []string) {
+	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+		if raw, err := os.ReadFile("/proc/net/route"); err == nil {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			for i, line := range lines {
+				if i == 0 {
+					continue
+				}
+				f := strings.Fields(line)
+				if len(f) < 8 {
+					continue
+				}
+				dstHex, err1 := strconv.ParseUint(f[1], 16, 32)
+				gwHex, err2 := strconv.ParseUint(f[2], 16, 32)
+				maskHex, err3 := strconv.ParseUint(f[7], 16, 32)
+				if err1 != nil || err2 != nil || err3 != nil {
+					continue
+				}
+				toIP := func(v uint64) string {
+					var b [4]byte
+					binary.LittleEndian.PutUint32(b[:], uint32(v))
+					return net.IP(b[:]).String()
+				}
+				dstIP := toIP(dstHex)
+				gwIP := toIP(gwHex)
+				ones, _ := net.IPMask(func() []byte {
+					var b [4]byte
+					binary.LittleEndian.PutUint32(b[:], uint32(maskHex))
+					return b[:]
+				}()).Size()
+				if dstHex == 0 && maskHex == 0 && gwHex != 0 && gwV4 == "" {
+					gwV4 = fmt.Sprintf("%s (%s)", gwIP, f[0])
+				}
+				routes = append(routes, fmt.Sprintf("%s/%d via %s dev %s", dstIP, ones, gwIP, f[0]))
+				if len(routes) >= 12 {
+					break
+				}
+			}
+			return gwV4, routes
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("netstat", "-rn", "-f", "inet").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				f := strings.Fields(line)
+				if len(f) >= 4 && (f[0] == "default" || strings.Contains(f[0], ".")) {
+					if f[0] == "default" && gwV4 == "" {
+						gwV4 = fmt.Sprintf("%s (%s)", f[1], f[3])
+					}
+					routes = append(routes, fmt.Sprintf("%s -> %s (%s)", f[0], f[1], f[3]))
+					if len(routes) >= 12 {
+						break
+					}
+				}
+			}
+		}
+	}
+	return gwV4, routes
+}
+
 func GetDeviceNetworkInfo() DeviceNetworkInfo {
 	info := DeviceNetworkInfo{
 		OutboundIPv4: probeOutboundIP("udp4", "1.1.1.1:53"),
@@ -43,6 +111,7 @@ func GetDeviceNetworkInfo() DeviceNetworkInfo {
 		UpdatedAt:    time.Now().Format("15:04:05"),
 	}
 	info.IPv6Ready = info.OutboundIPv6 != ""
+	info.DefaultGatewayV4, info.Routes = readSystemRoutes()
 
 	ifaces, err := net.Interfaces()
 	if err == nil {

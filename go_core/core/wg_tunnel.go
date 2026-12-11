@@ -33,6 +33,7 @@ type VirtualTUN struct {
 	events     chan tun.Event
 	onRx       func([]byte)
 	lastRxUnix atomic.Int64
+	lastTxUnix atomic.Int64
 	closed     atomic.Bool
 	closeOnce  sync.Once
 }
@@ -46,7 +47,9 @@ func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 		events: ev,
 		onRx:   onRx,
 	}
-	vt.lastRxUnix.Store(time.Now().Unix())
+	now := time.Now().Unix()
+	vt.lastRxUnix.Store(now)
+	vt.lastTxUnix.Store(now)
 	return vt
 }
 
@@ -125,6 +128,7 @@ func (v *VirtualTUN) PushOutbound(pkt []byte) {
 	if len(pkt) > 2048 || v.closed.Load() {
 		return
 	}
+	v.lastTxUnix.Store(time.Now().Unix())
 	p := pktPool.Get().(*pooledPkt)
 	p.n = copy(p.data[:], pkt)
 	select {
@@ -192,6 +196,13 @@ func (w *WGTunnel) LastRxAgeSec() int64 {
 		return 0
 	}
 	return time.Now().Unix() - w.vtun.lastRxUnix.Load()
+}
+
+func (w *WGTunnel) LastTxAgeSec() int64 {
+	if w == nil || w.vtun == nil {
+		return 9999
+	}
+	return time.Now().Unix() - w.vtun.lastTxUnix.Load()
 }
 
 func (w *WGTunnel) Close() {

@@ -36,6 +36,7 @@ type NodeConfig struct {
 	WGPublicKey   string   `json:"wg_pubkey"`
 	ClientPrivKey string   `json:"client_privkey"`
 	ClientIP      string   `json:"client_ip"`
+	ClientIPv6    string   `json:"client_ipv6"`
 	H2Fallback    string   `json:"h2_fallback"`
 	H2Insecure    bool     `json:"h2_insecure"`
 	AuthToken     string   `json:"auth_token"`
@@ -428,8 +429,8 @@ func (m *TunnelManager) NeedsReconnect() bool {
 		if wg == nil {
 			return true
 		}
-		// 若已有出站发包但连续 30 秒无回包，触发重连/切换
-		if m.stats != nil && m.stats.txBytes.Load() > 4096 && wg.LastRxAgeSec() > 30 {
+		// 仅当最近 15 秒有活跃出站发包且超过 35 秒无任何回包时，才判定为黑洞断线（避免空闲误杀）
+		if m.stats != nil && m.stats.txBytes.Load() > 4096 && wg.LastTxAgeSec() < 15 && wg.LastRxAgeSec() > 35 {
 			return true
 		}
 	}

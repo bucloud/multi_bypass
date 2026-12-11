@@ -145,6 +145,15 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 	for idx, c := range conns {
 		connIdx := idx
 		ws := c
+		var dropOnce sync.Once
+		dropConn := func() {
+			dropOnce.Do(func() {
+				_ = ws.Close()
+				if wt.activeCnt.Add(-1) <= 0 {
+					wt.Close()
+				}
+			})
+		}
 
 		go func() {
 			ticker := time.NewTicker(25 * time.Second)
@@ -155,9 +164,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 					return
 				case pkt := <-wt.txChan:
 					if wErr := ws.WriteMessage(websocket.BinaryMessage, pkt); wErr != nil {
-						if wt.activeCnt.Add(-1) <= 0 {
-							wt.Close()
-						}
+						dropConn()
 						return
 					}
 				case <-ticker.C:
@@ -171,9 +178,7 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 				msgType, data, rErr := ws.ReadMessage()
 				if rErr != nil {
 					Logf("[wss#%d] 读流结束: %v", connIdx, rErr)
-					if wt.activeCnt.Add(-1) <= 0 {
-						wt.Close()
-					}
+					dropConn()
 					return
 				}
 				if msgType == websocket.BinaryMessage && len(data) > 0 {

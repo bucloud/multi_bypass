@@ -89,6 +89,7 @@ export default {
 
       const leaseKey = `lease_${nodeId}_${deviceId}`;
       const vpsLeaseKey = `vps_lease_${nodeId}_${deviceId}`;
+      let vpsLeaseErr = "";
       if (adminUrl && adminTok) {
         const cached = await kv.get(vpsLeaseKey);
         if (cached) {
@@ -121,7 +122,11 @@ export default {
               headers: { "Content-Type": "application/json; charset=utf-8" }
             });
           }
-        } catch (_) {}
+          const errTxt = (await resp.text()).slice(0, 160);
+          vpsLeaseErr = `VPS /admin/lease HTTP ${resp.status}: ${errTxt}`;
+        } catch (e) {
+          vpsLeaseErr = `VPS /admin/lease 请求异常: ${e && e.message ? e.message : e}`;
+        }
       }
 
       // 兼容回退：静态 KV Peer 池（仅当指定 sg_01 时才兜底旧 key，避免多节点串台）
@@ -140,6 +145,7 @@ export default {
         if (rawPool) break;
       }
       if (!rawPool) {
+        if (vpsLeaseErr) return jsonResp({ error: vpsLeaseErr }, 502);
         return jsonResp({ error: `节点 ${nodeId} 未配置 admin_url 且 KV 无静态 Peer 池` }, 404);
       }
 

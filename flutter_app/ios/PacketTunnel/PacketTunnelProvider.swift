@@ -33,6 +33,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         if !clientIpv6.isEmpty {
             let ipv6 = NEIPv6Settings(addresses: [clientIpv6], networkPrefixLengths: [NSNumber(value: prefixV6)])
             ipv6.includedRoutes = [NEIPv6Route.default()]
+            ipv6.excludedRoutes = excludedCIDRs.compactMap { parseCIDRv6($0) }
             settings.ipv6Settings = ipv6
             settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "2606:4700:4700::1111"])
         } else {
@@ -87,6 +88,12 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         guard let pkt = pkt else { return }
         let proto = ((pkt.first ?? 0) >> 4) == 6 ? AF_INET6 : AF_INET
         packetFlow.writePackets([pkt], withProtocols: [NSNumber(value: proto)])
+    }
+
+    private func parseCIDRv6(_ cidr: String) -> NEIPv6Route? {
+        let parts = cidr.split(separator: "/")
+        guard parts.count == 2, String(parts[0]).contains(":"), let prefix = Int(parts[1]), prefix >= 0, prefix <= 128 else { return nil }
+        return NEIPv6Route(destinationAddress: String(parts[0]), networkPrefixLength: NSNumber(value: prefix))
     }
 
     private func parseCIDR(_ cidr: String) -> NEIPv4Route? {

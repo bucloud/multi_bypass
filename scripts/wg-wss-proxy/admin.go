@@ -92,9 +92,11 @@ func (m *WGManager) syncAllToKernel() {
 }
 
 func (m *WGManager) applyPeerToWG(p *PeerRecord) error {
-	ip4 := strings.Split(p.ClientIP, "/")[0] + "/32"
-	ip6 := strings.Split(p.ClientIPv6, "/")[0] + "/128"
-	cmd := exec.Command("wg", "set", m.iface, "peer", p.PublicKey, "allowed-ips", ip4+","+ip6)
+	allowed := strings.Split(p.ClientIP, "/")[0] + "/32"
+	if v6 := strings.TrimSpace(strings.Split(p.ClientIPv6, "/")[0]); v6 != "" {
+		allowed += "," + v6 + "/128"
+	}
+	cmd := exec.Command("wg", "set", m.iface, "peer", p.PublicKey, "allowed-ips", allowed)
 	return cmd.Run()
 }
 
@@ -295,7 +297,7 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 			PrivateKey: priv,
 			PublicKey:  pub,
 			ClientIP:   fmt.Sprintf("%s.%d/24", m.subnet4, hostNum),
-			ClientIPv6: fmt.Sprintf("%s::%d/64", m.subnet6, hostNum),
+			ClientIPv6: func() string { if m.subnet6 != "" { return fmt.Sprintf("%s::%d/64", m.subnet6, hostNum) }; return "" }(),
 			UpdatedAt:  time.Now().Unix(),
 		}
 		if err := m.applyPeerToWG(rec); err != nil {

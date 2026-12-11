@@ -46,7 +46,7 @@ class _HomePageState extends State<HomePage> {
   final _manualWgPubkeyCtrl = TextEditingController();
   final _manualClientPrivCtrl = TextEditingController();
 
-  final _cidrCtrl = TextEditingController(text: '10.0.0.0/8,192.168.0.0/16');
+  final _cidrCtrl = TextEditingController(text: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10');
   final _domainCtrl = TextEditingController(text: 'local,lan');
   final _dnsRewriteCtrl = TextEditingController(text: 'ads.example.com=0.0.0.0');
   final _trustedSsidCtrl = TextEditingController();
@@ -287,7 +287,7 @@ class _HomePageState extends State<HomePage> {
       _addAppLog('分享密文已过期，拒绝拉取节点');
       return;
     }
-    _addAppLog(_isSealedApi ? '正在拉取节点 (已隐藏密文 API)' : '正在拉取节点: ${_cfUrlCtrl.text.trim()}');
+    _addAppLog(_isSealedApi ? '正在拉取节点...' : '正在拉取节点: ${_cfUrlCtrl.text.trim()}/api/v1/nodes');
     try {
       var list = await _engine.fetchNodes(_cfUrlCtrl.text.trim(), _apiTokenCtrl.text.trim());
       for (final n in list) {
@@ -531,10 +531,11 @@ class _HomePageState extends State<HomePage> {
         if ((lease['wg_pubkey'] ?? '').toString().isNotEmpty) {
           node['wg_pubkey'] = lease['wg_pubkey'];
         }
+      } else if (lease != null && lease['_error'] != null) {
+        final apiPrefix = _isSealedApi ? '' : '${_cfUrlCtrl.text.trim()} ';
+        _addAppLog('租约请求失败: $apiPrefix${lease['_error']}');
       } else if (lease != null) {
         _addAppLog('租约返回不完整，保留节点原有密钥/IP: $lease');
-      } else {
-        _addAppLog('未获取到租约(/api/v1/lease)，将使用节点默认密钥/IP');
       }
       _leaseTimer?.cancel();
       _leaseTimer = Timer.periodic(const Duration(minutes: 3), (_) {
@@ -672,6 +673,10 @@ class _HomePageState extends State<HomePage> {
                 const Divider(),
                 Text('默认 IPv4 出口源: ${_netInfo['outbound_ipv4']?.toString().isNotEmpty == true ? _netInfo['outbound_ipv4'] : '不可达'}'),
                 Text('默认 IPv6 出口源: ${_netInfo['outbound_ipv6']?.toString().isNotEmpty == true ? _netInfo['outbound_ipv6'] : '不可达'} (${_netInfo['ipv6_ready'] == true ? 'IPv6 优先就绪' : '仅 IPv4'})'),
+                if (_netInfo['default_gateway_v4']?.toString().isNotEmpty == true)
+                  Text('默认网关: ${_netInfo['default_gateway_v4']}'),
+                if (_netInfo['routes'] is List && (_netInfo['routes'] as List).isNotEmpty)
+                  Text('系统路由: ${(_netInfo['routes'] as List).take(4).join(' | ')}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
                 const SizedBox(height: 6),
                 if (_netInfo['interfaces'] is List)
                   ...(_netInfo['interfaces'] as List).map((iface) {
@@ -762,7 +767,7 @@ class _HomePageState extends State<HomePage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('接收方导入后将隐藏 API 地址与 Token，仅显示服务器有效性。', style: TextStyle(fontSize: 12)),
+              const Text('接收方导入后仅展示节点状态与连通性。', style: TextStyle(fontSize: 12)),
               const SizedBox(height: 10),
               DropdownButtonFormField<int>(
                 value: ttlSec,
@@ -832,7 +837,7 @@ class _HomePageState extends State<HomePage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('导入后将自动隐藏 API 地址与 Token，仅展示 API Server 是否有效。', style: TextStyle(fontSize: 12)),
+            const Text('粘贴管理员分享的配置密文即可使用。', style: TextStyle(fontSize: 12)),
             const SizedBox(height: 10),
             TextField(
               controller: cipherCtrl,
@@ -911,7 +916,7 @@ class _HomePageState extends State<HomePage> {
                       children: [
                         const Icon(Icons.lock, size: 18),
                         const SizedBox(width: 6),
-                        Text('已导入加密分享配置（地址与 Token 已隐藏）', style: Theme.of(context).textTheme.titleSmall),
+                        Text('已导入分享配置', style: Theme.of(context).textTheme.titleSmall),
                       ],
                     ),
                     const SizedBox(height: 8),

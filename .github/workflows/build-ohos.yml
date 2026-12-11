@@ -2,14 +2,10 @@ name: Build HarmonyOS NEXT Core
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'go_core/**'
-      - 'ohos_app/**'
 
 jobs:
   verify-ohos-go-cgo:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

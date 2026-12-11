@@ -141,7 +141,8 @@ class VpnEngine {
       headers: {'Authorization': 'Bearer $token'},
     );
     if (resp.statusCode != 200) {
-      throw Exception('节点列表拉取失败: ${resp.statusCode}');
+      final bodySnip = resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body;
+      throw Exception('GET $cfApiUrl/api/v1/nodes 失败: HTTP ${resp.statusCode} $bodySnip');
     }
     final decoded = jsonDecode(resp.body);
     if (decoded is List) {
@@ -152,20 +153,24 @@ class VpnEngine {
   }
 
   Future<Map<String, dynamic>?> leasePeer(String cfApiUrl, String token, String nodeId, String deviceId) async {
+    final url = '$cfApiUrl/api/v1/lease';
     try {
       final resp = await http.post(
-        Uri.parse('$cfApiUrl/api/v1/lease'),
+        Uri.parse(url),
         headers: {
           'Authorization': 'Bearer $token',
           'Content-Type': 'application/json',
         },
         body: jsonEncode({'node_id': nodeId, 'device_id': deviceId}),
-      );
+      ).timeout(const Duration(seconds: 8));
       if (resp.statusCode == 200) {
         return jsonDecode(resp.body) as Map<String, dynamic>;
       }
-    } catch (_) {}
-    return null;
+      final bodySnip = resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body;
+      return {'_error': 'POST /api/v1/lease (node=$nodeId) HTTP ${resp.statusCode}: $bodySnip'};
+    } catch (e) {
+      return {'_error': 'POST /api/v1/lease (node=$nodeId) 异常: $e'};
+    }
   }
 
   Future<Map<String, dynamic>> testNode(Map<String, dynamic> node) async {
