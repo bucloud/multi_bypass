@@ -886,7 +886,7 @@ class _HomePageState extends State<HomePage> {
       padding: const EdgeInsets.all(16),
       children: [
         SwitchListTile(
-          title: const Text('手动配置节点（跳过 API 下发）'),
+          title: const Text('手动配置节点'),
           value: _useManualNode,
           onChanged: (v) => setState(() => _useManualNode = v),
         ),
@@ -945,12 +945,12 @@ class _HomePageState extends State<HomePage> {
             TextField(
               controller: _cfUrlCtrl,
               decoration: InputDecoration(
-                labelText: 'Cloudflare API 地址',
+                labelText: 'API 地址',
                 suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes),
               ),
             ),
             const SizedBox(height: 8),
-            TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API 访问 Token')),
+            TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API Token')),
             const SizedBox(height: 6),
             Row(
               children: [
@@ -987,7 +987,7 @@ class _HomePageState extends State<HomePage> {
           ],
           DropdownButtonFormField(
             value: _selectedNode,
-            decoration: const InputDecoration(labelText: '选择下发节点（按综合得分排序）'),
+            decoration: const InputDecoration(labelText: '选择节点'),
             items: _nodes.map((n) => DropdownMenuItem(
               value: n,
               child: Text('${n['name'] ?? n['id']} [P:${n['priority'] ?? 100} W:${n['weight'] ?? 100} 罚:${n['penalty'] ?? 0}]'),
@@ -1006,9 +1006,9 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '节点优先级(越大越高)'))),
+              Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '优先级'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '节点权重(越大越高)'))),
+              Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '权重'))),
               const SizedBox(width: 8),
               TextButton(
                 onPressed: () async {
@@ -1020,20 +1020,20 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ] else ...[
-          TextField(controller: _manualWgEndpointCtrl, decoration: const InputDecoration(labelText: '手动 WireGuard 端点（逗号分隔）')),
+          TextField(controller: _manualWgEndpointCtrl, decoration: const InputDecoration(labelText: 'WG 端点（逗号分隔）')),
           const SizedBox(height: 8),
-          TextField(controller: _manualWgPubkeyCtrl, decoration: const InputDecoration(labelText: '手动服务端 WG 公钥')),
+          TextField(controller: _manualWgPubkeyCtrl, decoration: const InputDecoration(labelText: '服务端公钥')),
           const SizedBox(height: 8),
-          TextField(controller: _manualClientPrivCtrl, decoration: const InputDecoration(labelText: '手动客户端 WG 私钥')),
+          TextField(controller: _manualClientPrivCtrl, decoration: const InputDecoration(labelText: '客户端私钥')),
         ],
         const SizedBox(height: 12),
-        TextField(controller: _h2OverrideCtrl, decoration: const InputDecoration(labelText: 'WSS / HTTP2 兜底 Server 地址（留空用节点默认）')),
+        TextField(controller: _h2OverrideCtrl, decoration: const InputDecoration(labelText: '兜底代理地址（留空用默认）')),
         const SizedBox(height: 8),
-        TextField(controller: _h2TokenOverrideCtrl, decoration: const InputDecoration(labelText: '兜底 Server Auth Token（留空用节点默认）')),
+        TextField(controller: _h2TokenOverrideCtrl, decoration: const InputDecoration(labelText: '兜底 Token（留空用默认）')),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('跳过兜底 TLS 证书校验'),
-          subtitle: const Text('使用 IP 直连或自签证书的 HTTPS 兜底时开启'),
+          title: const Text('跳过 TLS 证书校验'),
+          subtitle: const Text('IP 直连或自签证书时开启'),
           value: _h2Insecure,
           onChanged: (v) => setState(() => _h2Insecure = v),
         ),
@@ -1042,10 +1042,10 @@ class _HomePageState extends State<HomePage> {
           value: _forceMode,
           decoration: const InputDecoration(labelText: '通道加速模式'),
           items: const [
-            DropdownMenuItem(value: 0, child: Text('自动优选（WireGuard 优先，异常切兜底）')),
-            DropdownMenuItem(value: 1, child: Text('强制 WireGuard（UDP 直连）')),
-            DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS（多链并发加密）')),
-            DropdownMenuItem(value: 3, child: Text('强制纯代理（H3 / H2 / WSS 自动探测择优）')),
+            DropdownMenuItem(value: 0, child: Text('自动优选')),
+            DropdownMenuItem(value: 1, child: Text('强制 WireGuard')),
+            DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS')),
+            DropdownMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)')),
           ],
           onChanged: (v) => setState(() => _forceMode = v ?? 0),
         ),
@@ -1058,37 +1058,37 @@ class _HomePageState extends State<HomePage> {
           ),
           child: Text(
             _forceMode == 0
-                ? '适用场景：日常默认。优先尝试直连 WireGuard UDP（延迟最低、无双重封装）；遇到 UDP 阻断或限速断流时自动切至 WSS 兜底。'
+                ? '默认推荐：优先直连 WG，UDP 不通或异常时自动切兜底。'
                 : _forceMode == 1
-                    ? '优点：纯 UDP 隧道零 TCP-over-TCP 开销，在未限速 UDP 的节点与网络上速度最快、延迟最低；缺点：在严格限制或封锁 UDP 的网络环境下可能较慢或不可用。'
+                    ? '优点：无双重封装，UDP 畅通节点速度最快、延迟最低；缺点：UDP 受限网络易丢包或不可用。'
                     : _forceMode == 2
-                        ? '优点：多链并发 WSS 承载 WireGuard，抗 DPI 阻断最强且支持内层 UDP 转发；缺点：存在轻微双层封装与拥塞控制开销，适合 UDP 被限速但需要全协议兼容的场景。'
-                        : '优点：跳过内层 WireGuard，自动并发探测节点 H3 / H2 / WSS 真实速度并选用最快协议（不迷信 URL 前缀），TCP 爬坡最快、吞吐最高；缺点：仅代理 TCP 流量（DNS 由本地接管），不支持内层非 DNS UDP。',
+                        ? '优点：多链 WSS 承载 WG，抗阻断最强且兼容内层 UDP；缺点：有轻微双层封装开销。'
+                        : '优点：去 WG 封装，自动探测 H3/H2/WSS 择优，TCP 吞吐最高；缺点：仅支持 TCP（含本地 DNS）。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
         const SizedBox(height: 8),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
-          title: const Text('高级核心参数（性能调优）'),
+          title: const Text('高级参数'),
           subtitle: Text('MTU=${_mtuCtrl.text} · WSS并发=${_wssConnsCtrl.text} · 队列=${_txQueueCtrl.text} · 缓冲=${_wsBufKbCtrl.text}KB'),
           children: [
             Row(children: [
-              Expanded(child: TextField(controller: _mtuCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU (1200-1500)'))),
+              Expanded(child: TextField(controller: _mtuCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _keepaliveCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WG Keepalive (秒)'))),
+              Expanded(child: TextField(controller: _keepaliveCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Keepalive (秒)'))),
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: TextField(controller: _wssConnsCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发链数 (1-8)'))),
+              Expanded(child: TextField(controller: _wssConnsCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发数'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _txQueueCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列深度'))),
+              Expanded(child: TextField(controller: _txQueueCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列'))),
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: TextField(controller: _wsBufKbCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 读写缓冲 (KB)'))),
+              Expanded(child: TextField(controller: _wsBufKbCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 缓冲 (KB)'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _dialTimeoutCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '探测/握手超时 (秒)'))),
+              Expanded(child: TextField(controller: _dialTimeoutCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
             ]),
             Align(
               alignment: Alignment.centerRight,
@@ -1108,11 +1108,11 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         const SizedBox(height: 12),
-        TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '路由白名单 CIDR（逗号分隔）')),
+        TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '白名单 CIDR')),
         const SizedBox(height: 12),
-        TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '域名白名单（逗号分隔）')),
+        TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '白名单域名')),
         const SizedBox(height: 12),
-        TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写规则（域名=IP，逗号分隔）')),
+        TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写 (域名=IP)')),
         const SizedBox(height: 16),
         Card(
           child: Padding(
@@ -1120,30 +1120,30 @@ class _HomePageState extends State<HomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('网络环境自动切换 & 桌面小组件', style: Theme.of(context).textTheme.titleMedium),
+                Text('自动切换网络', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 4),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('启用基于网络环境自动启停 VPN'),
-                  subtitle: const Text('后台监听 Wi-Fi / 蜂窝网络切换（需先手动连接过一次节点）'),
+                  title: const Text('按网络自动启停 VPN'),
+                  subtitle: const Text('需先手动连接过一次节点'),
                   value: _autoRuleEnabled,
                   onChanged: (v) => setState(() => _autoRuleEnabled = v),
                 ),
                 if (_autoRuleEnabled) ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('蜂窝移动网络 (4G/5G) 时自动开启'),
+                    title: const Text('4G/5G 自动开启'),
                     value: _autoOnCellular,
                     onChanged: (v) => setState(() => _autoOnCellular = v),
                   ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     value: _autoWifiPolicy,
-                    decoration: const InputDecoration(labelText: 'Wi-Fi 触发策略'),
+                    decoration: const InputDecoration(labelText: 'Wi-Fi 策略'),
                     items: const [
-                      DropdownMenuItem(value: 'whitelist_bypass', child: Text('陌生 Wi-Fi 自动开启，白名单 Wi-Fi 自动断开')),
-                      DropdownMenuItem(value: 'whitelist_connect', child: Text('仅在白名单 Wi-Fi 时自动开启')),
-                      DropdownMenuItem(value: 'ignore', child: Text('忽略 Wi-Fi，仅按蜂窝规则判断')),
+                      DropdownMenuItem(value: 'whitelist_bypass', child: Text('陌生 Wi-Fi 开启 / 白名单断开')),
+                      DropdownMenuItem(value: 'whitelist_connect', child: Text('仅白名单 Wi-Fi 开启')),
+                      DropdownMenuItem(value: 'ignore', child: Text('忽略 Wi-Fi')),
                     ],
                     onChanged: (v) => setState(() => _autoWifiPolicy = v ?? 'whitelist_bypass'),
                   ),
@@ -1151,7 +1151,7 @@ class _HomePageState extends State<HomePage> {
                   TextField(
                     controller: _trustedSsidCtrl,
                     decoration: InputDecoration(
-                      labelText: 'Wi-Fi SSID 白名单（逗号分隔）',
+                      labelText: '白名单 Wi-Fi (SSID)',
                       hintText: '例如: Home_5G, Office_WiFi',
                       suffixIcon: IconButton(
                         icon: const Icon(Icons.wifi_find),
