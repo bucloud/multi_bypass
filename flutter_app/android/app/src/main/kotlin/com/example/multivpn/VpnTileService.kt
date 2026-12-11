@@ -39,7 +39,7 @@ class VpnTileService : TileService() {
         val isConnected = state.startsWith("CONNECTED")
         val isConnecting = state == "CONNECTING"
 
-        tile.icon = Icon.createWithResource(this, android.R.drawable.ic_lock_lock)
+        tile.icon = Icon.createWithResource(this, R.mipmap.ic_launcher)
         tile.label = "MultiChannel VPN"
 
         if (isConnected) {

@@ -56,6 +56,7 @@ jobs:
           done
           [ -f flutter_app/android/app/build.gradle ] && echo -e '\ndependencies { implementation files("libs/vpn_core.aar") }' >> flutter_app/android/app/build.gradle
           [ -f flutter_app/android/app/build.gradle.kts ] && echo -e '\ndependencies { implementation(files("libs/vpn_core.aar")) }' >> flutter_app/android/app/build.gradle.kts
+          BUILD_NUM=$((1000 + $(git rev-list --count HEAD)))
           cd flutter_app
           flutter pub get
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
@@ -63,7 +64,7 @@ jobs:
           else
             VER_NAME=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
           fi
-          flutter build apk --release --target-platform android-arm64 --build-name="$VER_NAME" --build-number="${GITHUB_RUN_NUMBER}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
+          flutter build apk --release --target-platform android-arm64 --build-name="$VER_NAME" --build-number="${BUILD_NUM}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
           cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk"
 
       - name: Publish Android to GitHub Release

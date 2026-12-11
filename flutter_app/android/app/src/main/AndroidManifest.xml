@@ -40,7 +40,7 @@
         <service
             android:name=".VpnTileService"
             android:exported="true"
-            android:icon="@android:drawable/ic_lock_lock"
+            android:icon="@mipmap/ic_launcher"
             android:label="MultiChannel VPN"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
