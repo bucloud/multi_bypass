@@ -35,19 +35,7 @@ jobs:
           flutter create --platforms=macos --org com.example --project-name multi_vpn /tmp/skel_macos
           mkdir -p flutter_app/macos
           cp -rn /tmp/skel_macos/macos/* flutter_app/macos/ 2>/dev/null || true
-          python3 - << 'PY'
-          import glob, re
-          for p in glob.glob("flutter_app/macos/Runner/*.entitlements"):
-              with open(p, "r", encoding="utf-8") as f:
-                  s = f.read()
-              s = re.sub(
-                  r'(<key>com\.apple\.security\.app-sandbox</key>\s*<)true(/>)',
-                  r'\1false\2',
-                  s,
-              )
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(s)
-          PY
+          python3 -c 'import glob, re; [open(p, "w").write(re.sub(r"(<key>com\.apple\.security\.app-sandbox</key>\s*<)true(/>)", r"\1false\2", open(p).read())) for p in glob.glob("flutter_app/macos/Runner/*.entitlements")]'
           cd flutter_app
           flutter pub get
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
