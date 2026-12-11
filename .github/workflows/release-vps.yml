@@ -1,0 +1,48 @@
+name: Release VPS Mini Package
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release-vps-mini:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Verify VPS Go source & pack clean mini tarball
+        run: |
+          cd scripts/wg-wss-proxy
+          go mod tidy
+          go vet ./...
+          go build -o /tmp/wg-wss-proxy-check .
+          rm -f /tmp/wg-wss-proxy-check
+          cd ../..
+
+          mkdir -p /tmp/pkg/wg-wss-proxy
+          cp scripts/wg-wss-proxy/go.mod scripts/wg-wss-proxy/main.go scripts/wg-wss-proxy/admin.go /tmp/pkg/wg-wss-proxy/
+          cp scripts/install_vps.sh /tmp/pkg/wg-wss-proxy/install_vps.sh
+          chmod +x /tmp/pkg/wg-wss-proxy/install_vps.sh
+
+          # 安全校验：严禁包含任何 Token / 密码 / 私钥
+          if grep -rnE 'github_pat_|df016990|KEYSTORE_|BEGIN RSA PRIVATE|BEGIN OPENSSH PRIVATE' /tmp/pkg/wg-wss-proxy/; then
+            echo "ERROR: sensitive secret detected in mini package!"
+            exit 1
+          fi
+
+          tar -C /tmp/pkg -czf wg-wss-proxy-mini.tar.gz wg-wss-proxy
+
+      - name: Publish VPS Mini Package to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: wg-wss-proxy-mini.tar.gz
+          generate_release_notes: true

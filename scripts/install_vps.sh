@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 一键安装 / 更新 Multi-Channel VPN 节点端 (WireGuard + UFW + 单 Go 全协议代理)
+# 一键安装 / 更新 Multi-Channel VPN 节点端（不依赖整库 git clone）
 # 用法:
-#   首次安装: bash install_vps.sh --domain s.private-link.cc.cd [--token xxx] [--admin-token yyy] [--repo https://github.com/bucloud/multi_bypass.git]
-#   一键更新: bash install_vps.sh --update
+#   首次安装（在解压后的 wg-wss-proxy mini 包目录内执行）:
+#     bash install_vps.sh --domain your-domain.com
+#   升级:
+#     bash install_vps.sh --update [--tar-url https://.../wg-wss-proxy-mini.tar.gz]
 
-REPO_DIR="/opt/multi_bypass"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="/usr/local/src/wg-wss-proxy"
 PROXY_BIN="/usr/local/bin/wg-wss-proxy"
 ENV_FILE="/etc/wg-wss-proxy/env"
 DOMAIN=""
@@ -14,6 +17,7 @@ CLIENT_TOKEN=""
 ADMIN_TOKEN=""
 WG_PORT="10808"
 LISTEN_PORTS=":443,:10810"
+TAR_URL=""
 UPDATE_ONLY=false
 
 while [[ $# -gt 0 ]]; do
@@ -23,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     --admin-token) ADMIN_TOKEN="$2"; shift 2 ;;
     --wg-port) WG_PORT="$2"; shift 2 ;;
     --listen) LISTEN_PORTS="$2"; shift 2 ;;
-    --repo-dir) REPO_DIR="$2"; shift 2 ;;
+    --tar-url) TAR_URL="$2"; shift 2 ;;
     --update) UPDATE_ONLY=true; shift ;;
     *) echo "Unknown arg: $1"; exit 1 ;;
   esac
@@ -45,49 +49,72 @@ install_go_if_needed() {
   export PATH="/usr/local/go/bin:$PATH"
 }
 
+sync_mini_src() {
+  if [[ -n "$TAR_URL" ]]; then
+    local tmp
+    tmp=$(mktemp -d)
+    curl -fsSL "$TAR_URL" -o "${tmp}/mini.tar.gz"
+    tar -xzf "${tmp}/mini.tar.gz" -C "$tmp"
+    rm -rf "$SRC_DIR"
+    mkdir -p "$(dirname "$SRC_DIR")"
+    cp -a "${tmp}/wg-wss-proxy" "$SRC_DIR"
+    rm -rf "$tmp"
+    return 0
+  fi
+
+  local local_src=""
+  if [[ -f "${SCRIPT_DIR}/go.mod" ]]; then
+    local_src="$SCRIPT_DIR"
+  elif [[ -f "${SCRIPT_DIR}/wg-wss-proxy/go.mod" ]]; then
+    local_src="${SCRIPT_DIR}/wg-wss-proxy"
+  fi
+  if [[ -n "$local_src" && "$local_src" != "$SRC_DIR" ]]; then
+    rm -rf "$SRC_DIR"
+    mkdir -p "$(dirname "$SRC_DIR")"
+    cp -a "$local_src" "$SRC_DIR"
+  fi
+}
+
 build_proxy() {
   export PATH="/usr/local/go/bin:$PATH"
   echo "==> 编译 wg-wss-proxy..."
-  cd "${REPO_DIR}/scripts/wg-wss-proxy"
+  cd "$SRC_DIR"
   go mod tidy
   go build -ldflags="-s -w" -o "${PROXY_BIN}.new" .
-  mv "${PROXY_BIN}.new" "${PROXY_BIN}"
-  chmod +x "${PROXY_BIN}"
+  mv "${PROXY_BIN}.new" "$PROXY_BIN"
+  chmod +x "$PROXY_BIN"
 }
 
 if [[ "$UPDATE_ONLY" == true ]]; then
-  if [[ -d "${REPO_DIR}/.git" ]]; then
-    git -C "${REPO_DIR}" pull --ff-only || true
-  fi
   install_go_if_needed
+  sync_mini_src
   build_proxy
   systemctl restart wg-wss-proxy
-  echo "==> 更新完成，当前状态："
-  systemctl --no-pager -l status wg-wss-proxy | head -n 12
+  echo "==> 更新完成"
   exit 0
 fi
 
 if [[ -z "$DOMAIN" ]]; then
-  echo "请传入 --domain 参数，例如: bash install_vps.sh --domain s.private-link.cc.cd"
+  echo "请传入 --domain 参数，例如: bash install_vps.sh --domain s.example.com"
   exit 1
 fi
 
-echo "==> 安装基础依赖 (wireguard-tools / ufw / curl / git)..."
-apt-get update -qq
-apt-get install -y -qq wireguard-tools ufw curl git ca-certificates
+echo "==> 安装基础依赖..."
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq wireguard-tools curl ca-certificates openssl iproute2 iptables
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y -q wireguard-tools curl ca-certificates openssl iproute iptables
+elif command -v yum >/dev/null 2>&1; then
+  yum install -y -q wireguard-tools curl ca-certificates openssl iproute iptables
+elif command -v apk >/dev/null 2>&1; then
+  apk add --no-cache wireguard-tools curl ca-certificates openssl iproute2 iptables bash
+else
+  echo "警告：未识别包管理器，请确保已安装 wireguard-tools、curl、openssl、iproute2、iptables"
+fi
 
 install_go_if_needed
-
-if [[ ! -d "${REPO_DIR}/scripts/wg-wss-proxy" ]]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  if [[ -d "${SCRIPT_DIR}/scripts/wg-wss-proxy" ]]; then
-    mkdir -p "$(dirname "$REPO_DIR")"
-    cp -a "$SCRIPT_DIR" "$REPO_DIR"
-  else
-    echo "未找到仓库目录 $REPO_DIR，请先 git clone 到 $REPO_DIR"
-    exit 1
-  fi
-fi
+sync_mini_src
 
 echo "==> 配置内核转发与 BBR..."
 cat > /etc/sysctl.d/99-multivpn.conf << 'EOF'
@@ -118,16 +145,25 @@ fi
 systemctl enable --now wg-quick@wg0
 WG_PUB=$(wg show wg0 public-key)
 
-echo "==> 配置 UFW 防火墙持久化放行..."
-sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
-ufw allow 22/tcp >/dev/null || true
-ufw allow 80/tcp >/dev/null
-ufw allow 443/tcp >/dev/null
-ufw allow 443/udp >/dev/null
-ufw allow 10810/tcp >/dev/null
-ufw allow 10810/udp >/dev/null
-ufw allow "${WG_PORT}/udp" >/dev/null
-ufw --force enable >/dev/null
+echo "==> 配置防火墙放行..."
+if command -v ufw >/dev/null 2>&1; then
+  [[ -f /etc/default/ufw ]] && sed -i 's/^DEFAULT_FORWARD_POLICY=.*/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+  ufw allow 22/tcp >/dev/null || true
+  ufw allow 80/tcp >/dev/null
+  ufw allow 443/tcp >/dev/null
+  ufw allow 443/udp >/dev/null
+  ufw allow 10810/tcp >/dev/null
+  ufw allow 10810/udp >/dev/null
+  ufw allow "${WG_PORT}/udp" >/dev/null
+  ufw --force enable >/dev/null
+elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
+  for p in 80/tcp 443/tcp 443/udp 10810/tcp 10810/udp "${WG_PORT}/udp"; do
+    firewall-cmd --permanent --add-port="$p" >/dev/null || true
+  done
+  firewall-cmd --reload >/dev/null || true
+else
+  echo "未检测到 ufw/firewalld，跳过本机防火墙规则（请确保云安全组放行 80/tcp, 443/tcp+udp, 10810/tcp+udp, ${WG_PORT}/udp）"
+fi
 
 if systemctl is-active --quiet caddy; then
   systemctl stop caddy && systemctl disable caddy
@@ -137,7 +173,7 @@ build_proxy
 
 mkdir -p /etc/wg-wss-proxy /var/lib/wg-wss-proxy
 if [[ -f "$ENV_FILE" ]]; then
-  # 保留已有 Token
+  # shellcheck disable=SC1090
   source "$ENV_FILE"
 fi
 CLIENT_TOKEN=${CLIENT_TOKEN:-${PROXY_TOKEN:-$(openssl rand -hex 16)}}
@@ -160,7 +196,7 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=${ENV_FILE}
-ExecStart=${PROXY_BIN} -listen \${PROXY_LISTEN} -http :80 -domain \${PROXY_DOMAIN} -wg \${PROXY_WG_TARGET} -token \${PROXY_TOKEN} -admin-token \${PROXY_ADMIN_TOKEN} -repo-dir ${REPO_DIR}
+ExecStart=${PROXY_BIN} -listen \${PROXY_LISTEN} -http :80 -domain \${PROXY_DOMAIN} -wg \${PROXY_WG_TARGET} -token \${PROXY_TOKEN} -admin-token \${PROXY_ADMIN_TOKEN} -src-dir ${SRC_DIR}
 Restart=always
 RestartSec=2
 LimitNOFILE=1048576
@@ -175,7 +211,7 @@ systemctl restart wg-wss-proxy
 
 echo ""
 echo "=========================================================="
-echo "安装完成！请将以下节点配置写入 Cloudflare KV (node_list_v1)："
+echo "安装完成！请将以下节点配置写入 KV (node_list_v1)："
 echo "----------------------------------------------------------"
 cat << JSON
 {
@@ -192,4 +228,3 @@ cat << JSON
 }
 JSON
 echo "=========================================================="
-echo "日常一键升级命令: ${PROXY_BIN} -self-update 或 bash ${REPO_DIR}/scripts/install_vps.sh --update"

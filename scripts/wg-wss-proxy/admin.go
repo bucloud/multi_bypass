@@ -33,24 +33,24 @@ type PeerRecord struct {
 }
 
 type WGManager struct {
-	mu        sync.Mutex
-	iface     string
-	subnet4   string // e.g. 10.172.96
-	subnet6   string // e.g. fd00:10:172:96
-	dataFile  string
-	repoDir   string
-	peers     map[string]*PeerRecord // key: device_id
-	adminTok  string
+	mu       sync.Mutex
+	iface    string
+	subnet4  string
+	subnet6  string
+	dataFile string
+	srcDir   string
+	peers    map[string]*PeerRecord
+	adminTok string
 }
 
-func NewWGManager(iface, subnet4Prefix, subnet6Prefix, dataDir, repoDir, adminToken string) *WGManager {
+func NewWGManager(iface, subnet4Prefix, subnet6Prefix, dataDir, srcDir, adminToken string) *WGManager {
 	_ = os.MkdirAll(dataDir, 0700)
 	m := &WGManager{
 		iface:    iface,
 		subnet4:  strings.TrimSuffix(subnet4Prefix, "."),
 		subnet6:  strings.TrimSuffix(subnet6Prefix, ":"),
 		dataFile: filepath.Join(dataDir, "peers.json"),
-		repoDir:  repoDir,
+		srcDir:   srcDir,
 		peers:    make(map[string]*PeerRecord),
 		adminTok: adminToken,
 	}
@@ -192,7 +192,7 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		peersOut := make([]PeerRecord, 0, len(m.peers))
 		for _, p := range m.peers {
 			cp := *p
-			cp.PrivateKey = "" // 状态接口不暴露私钥
+			cp.PrivateKey = ""
 			if st, ok := live[p.PublicKey]; ok {
 				cp.Endpoint = st.Endpoint
 				cp.LastHandshake = st.LastHandshake
@@ -245,7 +245,6 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		usedSlots := make(map[int]bool)
-		// 兼容老管理方式：把内核 wg0 里已有的静态 Peer IP 也标记为已占用，避免槽位冲突
 		if out, kErr := exec.Command("wg", "show", m.iface, "allowed-ips").Output(); kErr == nil {
 			for _, line := range strings.Split(string(out), "\n") {
 				fields := strings.Fields(line)
@@ -336,10 +335,14 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		var req struct {
+			TarURL string `json:"tar_url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
 		go func() {
 			time.Sleep(300 * time.Millisecond)
-			_ = SelfUpdate(m.repoDir)
+			_ = SelfUpdate(m.srcDir, req.TarURL)
 		}()
 
 	default:
@@ -347,33 +350,49 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func SelfUpdate(repoDir string) error {
-	if repoDir == "" {
-		repoDir = "/opt/multi_bypass"
+// SelfUpdate 支持从 mini 源码包 URL 下载解压编译，或从本地 mini 源码目录直接编译替换
+func SelfUpdate(srcDir, tarURL string) error {
+	if srcDir == "" {
+		srcDir = "/usr/local/src/wg-wss-proxy"
 	}
-	script := filepath.Join(repoDir, "scripts", "install_vps.sh")
-	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil {
-		_ = exec.Command("git", "-C", repoDir, "pull", "--ff-only").Run()
+	if tarURL != "" {
+		tmpDir, err := os.MkdirTemp("", "wg-wss-update-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmpDir)
+		tgz := filepath.Join(tmpDir, "mini.tar.gz")
+		if out, err := exec.Command("curl", "-fsSL", tarURL, "-o", tgz).CombinedOutput(); err != nil {
+			return fmt.Errorf("download mini pkg failed: %v (%s)", err, string(out))
+		}
+		if out, err := exec.Command("tar", "-xzf", tgz, "-C", tmpDir).CombinedOutput(); err != nil {
+			return fmt.Errorf("extract mini pkg failed: %v (%s)", err, string(out))
+		}
+		extracted := filepath.Join(tmpDir, "wg-wss-proxy")
+		if _, err := os.Stat(filepath.Join(extracted, "go.mod")); err == nil {
+			_ = os.RemoveAll(srcDir)
+			_ = os.MkdirAll(filepath.Dir(srcDir), 0755)
+			_ = exec.Command("cp", "-a", extracted, srcDir).Run()
+		}
 	}
-	if _, err := os.Stat(script); err == nil {
-		cmd := exec.Command("bash", script, "--update")
-		return cmd.Run()
+
+	if _, err := os.Stat(filepath.Join(srcDir, "go.mod")); err != nil {
+		return fmt.Errorf("mini source not found in %s (pass -tar-url or extract mini package)", srcDir)
 	}
-	proxyDir := filepath.Join(repoDir, "scripts", "wg-wss-proxy")
+
 	binPath, _ := os.Executable()
 	if binPath == "" {
 		binPath = "/usr/local/bin/wg-wss-proxy"
 	}
 	tmpBin := binPath + ".new"
 	buildCmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", tmpBin, ".")
-	buildCmd.Dir = proxyDir
+	buildCmd.Dir = srcDir
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build failed: %v (%s)", err, string(out))
 	}
 	if err := os.Rename(tmpBin, binPath); err != nil {
 		return err
 	}
-	// 退出进程，由 systemd Restart=always 拉起新二进制
 	os.Exit(0)
 	return nil
 }
