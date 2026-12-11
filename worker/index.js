@@ -88,10 +88,16 @@ export default {
       const adminTok = (targetNode && targetNode.admin_token) || "";
 
       const leaseKey = `lease_${nodeId}_${deviceId}`;
+      const vpsLeaseKey = `vps_lease_${nodeId}_${deviceId}`;
       if (adminUrl && adminTok) {
-        const cached = await kv.get(leaseKey);
+        const cached = await kv.get(vpsLeaseKey);
         if (cached) {
-          return new Response(cached, { headers: { "Content-Type": "application/json; charset=utf-8" } });
+          try {
+            const parsedCached = JSON.parse(cached);
+            if (parsedCached && parsedCached.client_ip && parsedCached.client_privkey) {
+              return new Response(cached, { headers: { "Content-Type": "application/json; charset=utf-8" } });
+            }
+          } catch (_) {}
         }
         try {
           const resp = await fetch(`${adminUrl}/admin/lease`, {
@@ -106,7 +112,10 @@ export default {
           if (resp.ok) {
             const leaseJson = await resp.text();
             try {
-              await kv.put(leaseKey, leaseJson, { expirationTtl: 300 });
+              const parsedLease = JSON.parse(leaseJson);
+              if (parsedLease && parsedLease.client_ip && parsedLease.client_privkey) {
+                await kv.put(vpsLeaseKey, leaseJson, { expirationTtl: 300 });
+              }
             } catch (_) {}
             return new Response(leaseJson, {
               headers: { "Content-Type": "application/json; charset=utf-8" }

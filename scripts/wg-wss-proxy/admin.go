@@ -230,7 +230,7 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 
-		if p, ok := m.peers[devID]; ok {
+		if p, ok := m.peers[devID]; ok && p.PrivateKey != "" && p.ClientIP != "" {
 			p.UpdatedAt = time.Now().Unix()
 			_ = m.applyPeerToWG(p)
 			m.savePeersLocked()

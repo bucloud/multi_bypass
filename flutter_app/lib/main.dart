@@ -519,7 +519,9 @@ class _HomePageState extends State<HomePage> {
         node['id'] ?? 'sg01',
         _deviceId,
       );
-      if (lease != null) {
+      if (lease != null &&
+          (lease['client_ip'] ?? '').toString().isNotEmpty &&
+          (lease['client_privkey'] ?? '').toString().isNotEmpty) {
         _addAppLog('成功领取 Peer 槽位 #${lease['slot']}: ${lease['client_ip']}');
         node['client_ip'] = lease['client_ip'];
         node['client_privkey'] = lease['client_privkey'];
@@ -529,6 +531,8 @@ class _HomePageState extends State<HomePage> {
         if ((lease['wg_pubkey'] ?? '').toString().isNotEmpty) {
           node['wg_pubkey'] = lease['wg_pubkey'];
         }
+      } else if (lease != null) {
+        _addAppLog('租约返回不完整，保留节点原有密钥/IP: $lease');
       } else {
         _addAppLog('未获取到租约(/api/v1/lease)，将使用节点默认密钥/IP');
       }

@@ -88,8 +88,7 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
                 return@Thread
             }
 
-            val lastOctet = clientIp.substringAfterLast(".", "2").toIntOrNull()?.coerceIn(2, 254) ?: 2
-            var clientIpv6 = "fd00:10:172:96::$lastOctet"
+            var clientIpv6 = ""
             var prefixV6 = 64
             try {
                 val rawV6 = org.json.JSONObject(nodeJson).optString("client_ipv6", "")
@@ -106,11 +105,13 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
                 .addAddress(clientIp, 24)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
-            try {
-                builder.addAddress(clientIpv6, prefixV6)
-                builder.addRoute("::", 0)
-                builder.addDnsServer("2606:4700:4700::1111")
-            } catch (_: Exception) {}
+            if (clientIpv6.isNotEmpty()) {
+                try {
+                    builder.addAddress(clientIpv6, prefixV6)
+                    builder.addRoute("::", 0)
+                    builder.addDnsServer("2606:4700:4700::1111")
+                } catch (_: Exception) {}
+            }
 
             try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
             pkgWhitelist.forEach { pkg ->

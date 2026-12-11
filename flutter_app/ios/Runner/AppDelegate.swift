@@ -49,6 +49,19 @@ import VpnCore
             case "resetPenalties":
                 MobileResetPenalties()
                 result(true)
+            case "setTuningConfig":
+                let cfgJson = (call.arguments as? String) ?? "{}"
+                UserDefaults(suiteName: self.appGroup)?.set(cfgJson, forKey: "tuning_json")
+                result(MobileSetTuningConfig(cfgJson))
+            case "encryptShareConfig":
+                let args = call.arguments as? [String: Any] ?? [:]
+                let apiUrl = args["api_url"] as? String ?? ""
+                let token = args["token"] as? String ?? ""
+                let ttl = (args["ttl_seconds"] as? NSNumber)?.int64Value ?? 0
+                result(MobileEncryptShareConfig(apiUrl, token, ttl))
+            case "decryptShareConfig":
+                let cipher = (call.arguments as? String) ?? ""
+                result(MobileDecryptShareConfig(cipher))
             case "getAppVersion":
                 let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
                 let build = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1") ?? 1
