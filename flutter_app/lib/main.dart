@@ -37,12 +37,12 @@ class _HomePageState extends State<HomePage> {
       : utf8.decode(base64Decode('Z2l0aHViX3BhdF8xMUFLU1dSS0kwS1d0bGMzVTB1Tzg2X2o2V0ZUMmhtRTJUZX' 'lCSEdWRVVRSDVQWWRPOHBSaUxWaXcxRXpmRDZUTVo3VFFXTVVYWnRZWFI5eE9Z'));
   final _engine = VpnEngine();
 
-  final _cfUrlCtrl = TextEditingController(text: 'https://nodes.example.com');
-  final _apiTokenCtrl = TextEditingController(text: 'demo-secret');
+  final _cfUrlCtrl = TextEditingController();
+  final _apiTokenCtrl = TextEditingController();
   final _h2OverrideCtrl = TextEditingController();
   final _h2TokenOverrideCtrl = TextEditingController();
 
-  final _manualWgEndpointCtrl = TextEditingController(text: '1.2.3.4:10808');
+  final _manualWgEndpointCtrl = TextEditingController();
   final _manualWgPubkeyCtrl = TextEditingController();
   final _manualClientPrivCtrl = TextEditingController();
 
@@ -1060,7 +1060,7 @@ class _HomePageState extends State<HomePage> {
             _forceMode == 0
                 ? '适用场景：日常默认。优先尝试直连 WireGuard UDP（延迟最低、无双重封装）；遇到 UDP 阻断或限速断流时自动切至 WSS 兜底。'
                 : _forceMode == 1
-                    ? '优点：纯 UDP 隧道零 TCP-over-TCP 开销，在未限速 UDP 的优质节点/网络上往往速度最快、延迟最低；缺点：若当前运营商对 UDP 限速（如 2Mbps）或封锁端口则会较慢或连不上（不同节点表现不同）。'
+                    ? '优点：纯 UDP 隧道零 TCP-over-TCP 开销，在未限速 UDP 的节点与网络上速度最快、延迟最低；缺点：在严格限制或封锁 UDP 的网络环境下可能较慢或不可用。'
                     : _forceMode == 2
                         ? '优点：多链并发 WSS 承载 WireGuard，抗 DPI 阻断最强且支持内层 UDP 转发；缺点：存在轻微双层封装与拥塞控制开销，适合 UDP 被限速但需要全协议兼容的场景。'
                         : '优点：跳过内层 WireGuard，自动并发探测节点 H3 / H2 / WSS 真实速度并选用最快协议（不迷信 URL 前缀），TCP 爬坡最快、吞吐最高；缺点：仅代理 TCP 流量（DNS 由本地接管），不支持内层非 DNS UDP。',
