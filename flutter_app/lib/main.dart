@@ -543,7 +543,9 @@ class _HomePageState extends State<HomePage> {
       });
     }
 
-    await _engine.setTuningConfig(_currentTuningMap());
+    final tm = _currentTuningMap();
+    await _saveConfig();
+    await _engine.setTuningConfig(tm);
     _addAppLog('发起连接: node=${node['id']} mode=$_forceMode hasPriv=${(node['client_privkey'] ?? '').toString().isNotEmpty}');
     await _engine.connect(
       node: node,
@@ -1071,7 +1073,7 @@ class _HomePageState extends State<HomePage> {
           ),
           child: Text(
             _forceMode == 0
-                ? '默认推荐：优先直连 WG，UDP 不通或异常时自动切兜底。'
+                ? '自动优选：并发测速直连 WG、WG-over-WSS 与纯代理 (H3/H2/WSS)，综合延迟与协议完整性自动选择最优通道。'
                 : _forceMode == 1
                     ? '优点：无双重封装，UDP 畅通节点速度最快、延迟最低；缺点：UDP 受限网络易丢包或不可用。'
                     : _forceMode == 2
@@ -1087,21 +1089,21 @@ class _HomePageState extends State<HomePage> {
           subtitle: Text('MTU=${_mtuCtrl.text} · WSS并发=${_wssConnsCtrl.text} · 队列=${_txQueueCtrl.text} · 缓冲=${_wsBufKbCtrl.text}KB'),
           children: [
             Row(children: [
-              Expanded(child: TextField(controller: _mtuCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU'))),
+              Expanded(child: TextField(controller: _mtuCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _keepaliveCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Keepalive (秒)'))),
+              Expanded(child: TextField(controller: _keepaliveCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Keepalive (秒)'))),
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: TextField(controller: _wssConnsCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发数'))),
+              Expanded(child: TextField(controller: _wssConnsCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发数'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _txQueueCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列'))),
+              Expanded(child: TextField(controller: _txQueueCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列'))),
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: TextField(controller: _wsBufKbCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 缓冲 (KB)'))),
+              Expanded(child: TextField(controller: _wsBufKbCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 缓冲 (KB)'))),
               const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _dialTimeoutCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
+              Expanded(child: TextField(controller: _dialTimeoutCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
             ]),
             Align(
               alignment: Alignment.centerRight,

@@ -17,8 +17,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         ipv4.includedRoutes = [NEIPv4Route.default()]
         ipv4.excludedRoutes = excludedCIDRs.compactMap { parseCIDR($0) }
 
+        var tunMtu = 1380
         if let tuningJson = defaults?.string(forKey: "tuning_json"), !tuningJson.isEmpty {
             _ = MobileSetTuningConfig(tuningJson)
+            if let tData = tuningJson.data(using: .utf8),
+               let tObj = try? JSONSerialization.jsonObject(with: tData) as? [String: Any],
+               let mVal = (tObj["mtu"] as? NSNumber)?.intValue, mVal >= 1200, mVal <= 1500 {
+                tunMtu = mVal
+            }
         }
         settings.ipv4Settings = ipv4
         var clientIpv6 = ""
@@ -39,7 +45,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
         } else {
             settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1"])
         }
-        settings.mtu = 1380
+        settings.mtu = NSNumber(value: tunMtu)
 
         setTunnelNetworkSettings(settings) { [weak self] error in
             if let error = error { completionHandler(error); return }

@@ -197,9 +197,12 @@ func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.Fo
 	mu.Unlock()
 
 	detail := node.Name + " (" + node.ID + ") -> " + mgr.ActiveEndpoint()
-	if mode == core.ModeWireGuard {
+	switch mode {
+	case core.ModeWireGuard:
 		bridge.OnStateChanged("CONNECTED_WG", detail)
-	} else {
+	case core.ModePureProxy:
+		bridge.OnStateChanged("CONNECTED_PURE", detail)
+	default:
 		bridge.OnStateChanged("CONNECTED_H2", detail)
 	}
 

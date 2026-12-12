@@ -104,8 +104,8 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		return nil, err
 	}
 	localAddr := udpConn.LocalAddr().String()
-	Logf("[wss] WG-over-WSS 多链隧道已连接 (%d/%d 条) -> %s (local=%s)",
-		len(conns), targetConns, u.String(), localAddr)
+	Logf("[wss] WG-over-WSS 多链隧道已连接 (%d/%d 条) -> %s (local=%s buf=%dKB queue=%d timeout=%ds)",
+		len(conns), targetConns, u.String(), localAddr, cfg.WSBufferKB, cfg.TxQueueSize, cfg.DialTimeoutSec)
 
 	wt := &WSSTunnel{
 		conns:     conns,

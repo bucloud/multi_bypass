@@ -42,8 +42,9 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
                 val whitelistJson = intent.getStringExtra("whitelist_json") ?: "{}"
                 val clientIp = intent.getStringExtra("client_ip") ?: "10.172.96.2"
                 val forceMode = intent.getIntExtra("force_mode", 0)
+                val mtu = intent.getIntExtra("mtu", 1380).coerceIn(1200, 1500)
                 val pkgWhitelist = intent.getStringArrayListExtra("pkg_whitelist") ?: arrayListOf()
-                startVpn(nodeJson, whitelistJson, clientIp, forceMode, pkgWhitelist)
+                startVpn(nodeJson, whitelistJson, clientIp, forceMode, mtu, pkgWhitelist)
             }
             ACTION_STOP -> stopVpn()
         }
@@ -74,7 +75,7 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
         startForeground(NOTIF_ID, notif)
     }
 
-    private fun startVpn(nodeJson: String, whitelistJson: String, clientIp: String, forceMode: Int, pkgWhitelist: List<String>) {
+    private fun startVpn(nodeJson: String, whitelistJson: String, clientIp: String, forceMode: Int, mtu: Int, pkgWhitelist: List<String>) {
         updateState("CONNECTING", "正在探测可用通道...")
         Thread {
             val preErr = try {
@@ -101,7 +102,7 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
 
             val builder = Builder()
                 .setSession("MultiChannelVPN")
-                .setMtu(1380)
+                .setMtu(mtu)
                 .addAddress(clientIp, 24)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")

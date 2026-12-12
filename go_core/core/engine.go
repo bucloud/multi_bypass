@@ -95,9 +95,12 @@ func (e *Engine) monitorLoop() {
 				}
 				detail := e.mgr.NodeName() + " (" + e.mgr.NodeID() + ") -> " + e.mgr.ActiveEndpoint()
 				if e.onState != nil {
-					if mode == ModeWireGuard {
+					switch mode {
+					case ModeWireGuard:
 						e.onState("CONNECTED_WG", detail)
-					} else {
+					case ModePureProxy:
+						e.onState("CONNECTED_PURE", detail)
+					default:
 						e.onState("CONNECTED_H2", detail)
 					}
 				}

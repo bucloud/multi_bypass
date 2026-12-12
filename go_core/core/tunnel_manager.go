@@ -203,33 +203,127 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 		return ModePureProxy, nil
 	}
 
-	if m.forceMode != ForceHTTP2 {
+	if m.forceMode == ForceWireGuard {
 		if alive, rtt := m.probeWireGuardChannels(ctx); len(alive) > 0 {
 			m.aliveEndpoints = alive
 			m.activeEndpoint = alive[0]
 			m.lastRttMs = rtt
 			m.activeMode = ModeWireGuard
-			Logf("[probe] 选中 WireGuard 端点: %v (rtt=%dms)", alive, rtt)
+			Logf("[probe] 强制 WireGuard 选中端点: %v (rtt=%dms)", alive, rtt)
 			return ModeWireGuard, nil
 		}
-		if m.forceMode == ForceWireGuard {
+		m.activeMode = ModeFailed
+		return ModeFailed, fmt.Errorf("强制 WireGuard 模式失败: node=%s", m.node.ID)
+	}
+
+	if m.forceMode == ForceHTTP2 {
+		t0 := time.Now()
+		if err := m.probeHTTP2Fallback(ctx); err == nil {
+			m.activeMode = ModeHTTP2Fallback
+			m.activeEndpoint = m.node.H2Fallback
+			m.lastRttMs = time.Since(t0).Milliseconds()
+			Logf("[probe] 强制 WG-over-WSS 就绪: %s (rtt=%dms)", m.node.H2Fallback, m.lastRttMs)
+			return ModeHTTP2Fallback, nil
+		} else {
+			Logf("[probe] 强制 WG-over-WSS 失败: %v", err)
 			m.activeMode = ModeFailed
-			return ModeFailed, fmt.Errorf("强制 WireGuard 模式失败: node=%s", m.node.ID)
+			return ModeFailed, fmt.Errorf("强制 WG-over-WSS 失败: %w", err)
 		}
 	}
 
-	t0 := time.Now()
-	if err := m.probeHTTP2Fallback(ctx); err == nil {
-		m.activeMode = ModeHTTP2Fallback
-		m.activeEndpoint = m.node.H2Fallback
-		m.lastRttMs = time.Since(t0).Milliseconds()
-		if m.stats != nil && m.forceMode == ForceAuto {
-			m.stats.IncFallback()
+	// ForceAuto: 并发探测 WG、WG-over-WSS 与纯代理 (H3/H2/WSS)，综合延迟与协议完整性择优
+	type cand struct {
+		mode      ChannelMode
+		rtt       int64
+		score     int64
+		alive     []string
+		pureProto PureProto
+		label     string
+	}
+	var wgSync sync.WaitGroup
+	var mu sync.Mutex
+	var cands []cand
+	var summary []string
+
+	if len(m.node.WGEndpoints) > 0 {
+		wgSync.Add(1)
+		go func() {
+			defer wgSync.Done()
+			alive, rtt := m.probeWireGuardChannels(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(alive) > 0 {
+				summary = append(summary, fmt.Sprintf("WG=%dms", rtt))
+				cands = append(cands, cand{mode: ModeWireGuard, rtt: rtt, score: rtt, alive: alive, label: "WG"})
+			} else {
+				summary = append(summary, "WG=不可达")
+			}
+		}()
+	}
+
+	if strings.TrimSpace(m.node.H2Fallback) != "" {
+		wgSync.Add(1)
+		go func() {
+			defer wgSync.Done()
+			t0 := time.Now()
+			if err := m.probeHTTP2Fallback(ctx); err == nil {
+				rtt := time.Since(t0).Milliseconds()
+				mu.Lock()
+				summary = append(summary, fmt.Sprintf("WG-over-WSS=%dms", rtt))
+				cands = append(cands, cand{mode: ModeHTTP2Fallback, rtt: rtt, score: rtt + 25, label: "WG-over-WSS"})
+				mu.Unlock()
+			} else {
+				Logf("[probe] 兜底通道失败: %v", err)
+				mu.Lock()
+				summary = append(summary, "WG-over-WSS=不可达")
+				mu.Unlock()
+			}
+		}()
+
+		if m.h2Client == nil {
+			wgSync.Add(1)
+			go func() {
+				defer wgSync.Done()
+				res, err := ProbeBestPureProtocol(ctx, m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure)
+				mu.Lock()
+				defer mu.Unlock()
+				if err == nil {
+					lbl := fmt.Sprintf("Pure(%s)", strings.ToUpper(string(res.Proto)))
+					summary = append(summary, fmt.Sprintf("%s=%dms", lbl, res.RTTMs))
+					cands = append(cands, cand{mode: ModePureProxy, rtt: res.RTTMs, score: res.RTTMs + 40, pureProto: res.Proto, label: lbl})
+				} else {
+					summary = append(summary, "Pure=不可达")
+				}
+			}()
 		}
-		Logf("[probe] 切换至兜底通道: %s (rtt=%dms)", m.node.H2Fallback, m.lastRttMs)
-		return ModeHTTP2Fallback, nil
-	} else {
-		Logf("[probe] 兜底通道失败: %v", err)
+	}
+
+	wgSync.Wait()
+	if len(cands) > 0 {
+		sort.SliceStable(cands, func(i, j int) bool {
+			return cands[i].score < cands[j].score
+		})
+		best := cands[0]
+		Logf("[auto] 并发优选结果: %s -> 选中 %s (rtt=%dms, score=%d)", strings.Join(summary, " | "), best.label, best.rtt, best.score)
+		m.activeMode = best.mode
+		m.lastRttMs = best.rtt
+		switch best.mode {
+		case ModeWireGuard:
+			m.aliveEndpoints = best.alive
+			m.activeEndpoint = best.alive[0]
+		case ModeHTTP2Fallback:
+			m.activeEndpoint = m.node.H2Fallback
+			if m.stats != nil && len(m.node.WGEndpoints) > 0 {
+				m.stats.IncFallback()
+			}
+		case ModePureProxy:
+			m.pureProto = best.pureProto
+			m.activeEndpoint = fmt.Sprintf("%s [%s]", m.node.H2Fallback, strings.ToUpper(string(best.pureProto)))
+			if m.stats != nil && len(m.node.WGEndpoints) > 0 {
+				m.stats.IncFallback()
+			}
+		}
+		return best.mode, nil
 	}
 
 	m.activeMode = ModeFailed
@@ -240,7 +334,11 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 	if len(m.node.WGEndpoints) == 0 {
 		return nil, -1
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	dialTimeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+	if dialTimeout <= 0 {
+		dialTimeout = 6 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
 	type probeRes struct {
@@ -271,7 +369,7 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 				return
 			}
 			t0 := time.Now()
-			d := net.Dialer{Timeout: 2500 * time.Millisecond}
+			d := net.Dialer{Timeout: dialTimeout}
 			conn, err := d.DialContext(probeCtx, "udp", endpoint)
 			if err != nil {
 				Logf("[probe] WG %s 不通: %v", endpoint, err)
@@ -334,9 +432,13 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	q.Del("skip_verify")
 	wsURL.RawQuery = q.Encode()
 
+	dialTimeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+	if dialTimeout <= 0 {
+		dialTimeout = 6 * time.Second
+	}
 	dialer := websocket.Dialer{
 		NetDialContext:   SmartDialContext,
-		HandshakeTimeout: 5 * time.Second,
+		HandshakeTimeout: dialTimeout,
 		TLSClientConfig:  tlsCfg,
 	}
 	hdr := http.Header{"Authorization": []string{"Bearer " + m.node.AuthToken}}
@@ -369,7 +471,7 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 	if h2Client == nil || tlsCfg.InsecureSkipVerify {
 		h2Client = &http.Client{
 			Transport: newH2Transport(tlsCfg, hostPort),
-			Timeout:   8 * time.Second,
+			Timeout:   dialTimeout,
 		}
 		reqURL = &url.URL{Scheme: "https", Host: "1.1.1.1:443"}
 		reqHost = "1.1.1.1:443"

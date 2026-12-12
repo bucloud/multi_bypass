@@ -181,7 +181,8 @@ func StartWGTunnel(clientPrivB64, serverPubB64, endpoint string, onRx func([]byt
 		dev.Close()
 		return nil, fmt.Errorf("WireGuard 启动失败: %w", err)
 	}
-	Logf("[wg] 隧道已启动 -> endpoint=%s", endpoint)
+	cfg := GetTuningConfig()
+	Logf("[wg] 隧道已启动 -> endpoint=%s (mtu=%d keepalive=%ds tx_queue=%d)", endpoint, cfg.MTU, cfg.WGKeepaliveSec, cfg.TxQueueSize)
 	return &WGTunnel{dev: dev, vtun: vtun}, nil
 }
 

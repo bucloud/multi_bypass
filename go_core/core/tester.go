@@ -22,7 +22,11 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 
 	if len(node.WGEndpoints) > 0 {
 		hasKeys := node.ClientPrivKey != "" && node.WGPublicKey != ""
-		d := net.Dialer{Timeout: 2500 * time.Millisecond}
+		dialTimeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+		if dialTimeout <= 0 {
+			dialTimeout = 6 * time.Second
+		}
+		d := net.Dialer{Timeout: dialTimeout}
 		allowV6 := HasIPv6Connectivity()
 		for _, ep := range node.WGEndpoints {
 			if !allowV6 {
@@ -33,7 +37,7 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 				}
 			}
 			if hasKeys {
-				pCtx, pCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+				pCtx, pCancel := context.WithTimeout(ctx, dialTimeout)
 				rtt, err := ProbeWGHandshake(pCtx, node.ClientPrivKey, node.WGPublicKey, ep)
 				pCancel()
 				if err == nil {

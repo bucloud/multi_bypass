@@ -144,9 +144,12 @@ func (d *desktopDaemon) Start(req startReq) error {
 	d.mu.Unlock()
 
 	detail := node.Name + " (" + node.ID + ") -> " + mgr.ActiveEndpoint()
-	if mode == core.ModeWireGuard {
+	switch mode {
+	case core.ModeWireGuard:
 		d.setState("CONNECTED_WG", detail)
-	} else {
+	case core.ModePureProxy:
+		d.setState("CONNECTED_PURE", detail)
+	default:
 		d.setState("CONNECTED_H2", detail)
 	}
 

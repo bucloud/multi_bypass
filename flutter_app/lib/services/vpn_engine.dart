@@ -290,6 +290,7 @@ class VpnEngine {
     required List<String> whitelistDomains,
     Map<String, String> dnsRewrites = const {},
     int forceMode = 0,
+    int mtu = 1380,
     List<String> androidPkgWhitelist = const [],
   }) async {
     final clientIp = (node['client_ip'] as String?) ?? '10.172.96.2/24';
@@ -309,6 +310,7 @@ class VpnEngine {
           'client_ip': ipOnly,
           'excluded_cidrs': whitelistCidrs,
           'force_mode': forceMode,
+          'mtu': mtu,
         },
         requireElevated: true,
       );
@@ -321,6 +323,7 @@ class VpnEngine {
       'client_ip': ipOnly,
       'excluded_cidrs': whitelistCidrs,
       'force_mode': forceMode,
+      'mtu': mtu,
       'pkg_whitelist': androidPkgWhitelist,
     });
   }

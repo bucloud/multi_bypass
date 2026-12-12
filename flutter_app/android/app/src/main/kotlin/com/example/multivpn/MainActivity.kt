@@ -238,6 +238,7 @@ class MainActivity : FlutterActivity() {
             putExtra("whitelist_json", args["whitelist_json"] as? String)
             putExtra("client_ip", args["client_ip"] as? String ?: "10.172.96.2")
             putExtra("force_mode", (args["force_mode"] as? Int) ?: 0)
+            putExtra("mtu", (args["mtu"] as? Number)?.toInt() ?: 1380)
             val pkgs = (args["pkg_whitelist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
             putStringArrayListExtra("pkg_whitelist", ArrayList(pkgs))
         }
