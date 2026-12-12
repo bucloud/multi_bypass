@@ -2,7 +2,9 @@ package com.example.multivpn
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -11,6 +13,9 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.net.Inet4Address
+import org.json.JSONArray
+import org.json.JSONObject
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -47,6 +52,53 @@ class MainActivity : FlutterActivity() {
                 }
                 pendingFromWidget = false
             }
+        }
+    }
+
+    private fun enrichNetworkInfoWithAndroidRoutes(rawJson: String): String {
+        return try {
+            val obj = JSONObject(rawJson)
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return rawJson
+            val routesArr = obj.optJSONArray("routes") ?: JSONArray()
+            val seen = HashSet<String>()
+            for (i in 0 until routesArr.length()) {
+                seen.add(routesArr.optString(i))
+            }
+            val dnsArr = JSONArray()
+            val dnsSeen = HashSet<String>()
+            var gwV4 = obj.optString("default_gateway_v4", "")
+
+            val networks = ArrayList<android.net.Network>()
+            cm.activeNetwork?.let { networks.add(it) }
+            for (n in cm.allNetworks) {
+                if (!networks.contains(n)) networks.add(n)
+            }
+            for (net in networks) {
+                val lp = cm.getLinkProperties(net) ?: continue
+                val ifName = lp.interfaceName ?: "-"
+                for (r in lp.routes) {
+                    val dst = r.destination?.toString() ?: continue
+                    val gw = r.gateway?.hostAddress ?: "direct"
+                    val rIface = r.interfaceName ?: ifName
+                    val entry = "$dst -> $gw ($rIface)"
+                    if (seen.add(entry) && routesArr.length() < 32) {
+                        routesArr.put(entry)
+                    }
+                    if (gwV4.isEmpty() && r.isDefaultRoute && r.gateway is Inet4Address) {
+                        gwV4 = "$gw ($rIface)"
+                    }
+                }
+                for (d in lp.dnsServers) {
+                    val host = d.hostAddress ?: continue
+                    if (dnsSeen.add(host)) dnsArr.put(host)
+                }
+            }
+            obj.put("routes", routesArr)
+            if (gwV4.isNotEmpty()) obj.put("default_gateway_v4", gwV4)
+            if (dnsArr.length() > 0) obj.put("dns_servers", dnsArr)
+            obj.toString()
+        } catch (_: Exception) {
+            rawJson
         }
     }
 
@@ -144,7 +196,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "getNetworkInfo" -> {
                         Thread {
-                            val info = Mobile.getDeviceNetworkInfoJSON()
+                            val info = enrichNetworkInfoWithAndroidRoutes(Mobile.getDeviceNetworkInfoJSON())
                             runOnUiThread { result.success(info) }
                         }.start()
                     }

@@ -78,7 +78,7 @@ func readSystemRoutes() (gwV4 string, routes []string) {
 					gwV4 = fmt.Sprintf("%s (%s)", gwIP, f[0])
 				}
 				routes = append(routes, fmt.Sprintf("%s/%d via %s dev %s", dstIP, ones, gwIP, f[0]))
-				if len(routes) >= 12 {
+				if len(routes) >= 24 {
 					break
 				}
 			}
@@ -94,7 +94,28 @@ func readSystemRoutes() (gwV4 string, routes []string) {
 						gwV4 = fmt.Sprintf("%s (%s)", f[1], f[3])
 					}
 					routes = append(routes, fmt.Sprintf("%s -> %s (%s)", f[0], f[1], f[3]))
-					if len(routes) >= 12 {
+					if len(routes) >= 24 {
+						break
+					}
+				}
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("route", "print", "-4").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				f := strings.Fields(line)
+				if len(f) >= 5 && net.ParseIP(f[0]) != nil && net.ParseIP(f[1]) != nil {
+					maskIP := net.ParseIP(f[1]).To4()
+					ones := 0
+					if maskIP != nil {
+						ones, _ = net.IPMask(maskIP).Size()
+					}
+					if f[0] == "0.0.0.0" && f[1] == "0.0.0.0" && gwV4 == "" {
+						gwV4 = fmt.Sprintf("%s (%s)", f[2], f[3])
+					}
+					routes = append(routes, fmt.Sprintf("%s/%d -> %s (if %s)", f[0], ones, f[2], f[3]))
+					if len(routes) >= 24 {
 						break
 					}
 				}

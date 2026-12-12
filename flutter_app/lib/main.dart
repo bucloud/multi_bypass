@@ -1106,6 +1106,8 @@ class _HomePageState extends State<HomePage> {
                 Text('默认 IPv6 出口: ${_netInfo['outbound_ipv6']?.toString().isNotEmpty == true ? _netInfo['outbound_ipv6'] : '不可达'} (${_netInfo['ipv6_ready'] == true ? 'IPv6 就绪' : '仅 IPv4'})'),
                 if (_netInfo['default_gateway_v4']?.toString().isNotEmpty == true)
                   Text('默认网关: ${_netInfo['default_gateway_v4']}'),
+                if (_netInfo['dns_servers'] is List && (_netInfo['dns_servers'] as List).isNotEmpty)
+                  Text('系统 DNS: ${(_netInfo['dns_servers'] as List).join(', ')}', style: const TextStyle(fontSize: 12)),
                 const SizedBox(height: 8),
                 Container(
                   width: double.infinity,
@@ -1204,18 +1206,23 @@ class _HomePageState extends State<HomePage> {
                         ],
                       ),
                     ),
-                    if (sysRoutes.isNotEmpty) ...[
-                      const SizedBox(height: 8),
+                    const SizedBox(height: 8),
+                    const Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('系统路由表:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                    const SizedBox(height: 2),
+                    if (sysRoutes.isEmpty)
                       const Align(
                         alignment: Alignment.centerLeft,
-                        child: Text('系统路由表:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                      ),
-                      const SizedBox(height: 2),
-                      ...sysRoutes.take(8).map((r) => Align(
+                        child: Text('• 暂无系统路由数据（可点击右上角刷新，iOS 受沙盒限制不可读取）',
+                            style: TextStyle(fontSize: 11, color: Colors.grey)),
+                      )
+                    else
+                      ...sysRoutes.take(24).map((r) => Align(
                             alignment: Alignment.centerLeft,
                             child: Text('• $r', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.grey)),
                           )),
-                    ],
                   ],
                 ),
                 if (_netInfo['interfaces'] is List && (_netInfo['interfaces'] as List).isNotEmpty)
