@@ -183,3 +183,26 @@ func TestManualDomainPromotionAndDNSLearn(t *testing.T) {
 		t.Fatal("expected learned IP for github.com to tunnel in manual_tunnel")
 	}
 }
+
+func TestUnifiedDomainWildcardAndSuffix(t *testing.T) {
+	cfg := WhitelistConfig{
+		RouteMode:     "manual_tunnel",
+		Domains:       []string{"*.cn", "qq.com"},
+		TunnelDomains: []string{"*.github.com", "openai.com"},
+		DNSRewrites:   map[string]string{"*.ads.example": "0.0.0.0"},
+	}
+	r := NewRouter(cfg)
+	if !r.ShouldBypassDomain("www.gov.cn") || !r.ShouldBypassDomain("cn") || !r.ShouldBypassDomain("sub.qq.com") {
+		t.Fatal("expected unified wildcard/suffix bypass to match")
+	}
+	if !r.ShouldTunnelDomain("api.github.com") || !r.ShouldTunnelDomain("github.com") || !r.ShouldTunnelDomain("chat.openai.com") {
+		t.Fatal("expected unified wildcard/suffix tunnel domain to match")
+	}
+	d := NewDNSRewriter(cfg, r, nil, nil)
+	if ip, ok := d.matchRewrite("tracker.ads.example"); !ok || !ip.Equal(net.ParseIP("0.0.0.0")) {
+		t.Fatalf("expected *.ads.example rewrite to match, ok=%v ip=%v", ok, ip)
+	}
+	if ip, ok := d.matchRewrite("ads.example"); !ok || !ip.Equal(net.ParseIP("0.0.0.0")) {
+		t.Fatalf("expected bare ads.example rewrite to match *.ads.example, ok=%v ip=%v", ok, ip)
+	}
+}

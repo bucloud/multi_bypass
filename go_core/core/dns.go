@@ -93,12 +93,12 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 }
 
 func (d *DNSRewriter) matchRewrite(qname string) (net.IP, bool) {
-	q := strings.ToLower(strings.TrimSuffix(qname, "."))
+	q := normalizeDomainRule(qname)
 	if ip, ok := d.rules[q]; ok {
 		return ip, true
 	}
 	for k, ip := range d.rules {
-		if strings.HasPrefix(k, "*.") && strings.HasSuffix(q, k[1:]) {
+		if matchDomainRule(q, k) {
 			return ip, true
 		}
 	}

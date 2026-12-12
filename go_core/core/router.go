@@ -111,10 +111,38 @@ func parsePrefixes(list []string) []netip.Prefix {
 	return out
 }
 
+func normalizeDomainRule(d string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+}
+
+// matchDomainRule 统一支持精确匹配、后缀匹配 (example.com) 及 *. 前缀通配 (*.example.com)
+func matchDomainRule(host, rule string) bool {
+	h := normalizeDomainRule(host)
+	r := normalizeDomainRule(rule)
+	if h == "" || r == "" {
+		return false
+	}
+	if strings.HasPrefix(r, "*.") {
+		base := r[2:]
+		if base == "" {
+			return false
+		}
+		return h == base || strings.HasSuffix(h, "."+base)
+	}
+	if strings.HasPrefix(r, ".") {
+		base := r[1:]
+		if base == "" {
+			return false
+		}
+		return h == base || strings.HasSuffix(h, "."+base)
+	}
+	return h == r || strings.HasSuffix(h, "."+r)
+}
+
 func parseDomains(list []string) []string {
 	out := make([]string, 0, len(list))
 	for _, d := range list {
-		d = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+		d = normalizeDomainRule(d)
 		if d != "" {
 			out = append(out, d)
 		}
@@ -186,9 +214,8 @@ func (r *Router) ShouldBypassAddr(addr netip.Addr) bool {
 }
 
 func (r *Router) ShouldBypassDomain(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, d := range r.domains {
-		if h == d || strings.HasSuffix(h, "."+d) {
+		if matchDomainRule(host, d) {
 			return true
 		}
 	}
@@ -242,9 +269,8 @@ func (r *Router) ShouldTunnelDomain(host string) bool {
 	if r.mode == RouteBypassWhitelist {
 		return true
 	}
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, d := range r.tunnelDomains {
-		if h == d || strings.HasSuffix(h, "."+d) {
+		if matchDomainRule(host, d) {
 			return true
 		}
 	}
