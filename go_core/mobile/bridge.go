@@ -70,6 +70,8 @@ func ClearLogs()                             { core.ClearLogs() }
 func GetDeviceNetworkInfoJSON() string       { return core.GetDeviceNetworkInfoJSON() }
 func RankNodesJSON(nodesJSON string) string  { return core.RankNodesJSON(nodesJSON) }
 func ResetPenalties()                        { core.ResetNodePenalties() }
+func GetAutoRouteStatusJSON() string         { return core.GetAutoRouteStatusJSON() }
+func ResetAutoRoutes()                       { core.ResetAutoRoutes() }
 func SetTuningConfig(cfgJSON string) string {
 	if err := core.SetTuningConfigJSON(cfgJSON); err != nil {
 		return err.Error()

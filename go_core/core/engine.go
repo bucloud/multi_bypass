@@ -19,6 +19,7 @@ type Engine struct {
 	tunFile   *os.File
 	mgr       *TunnelManager
 	router    *Router
+	direct    *DirectStack
 	dns       *DNSRewriter
 	stats     *TrafficStats
 	protect   ProtectFunc
@@ -33,6 +34,7 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		f = os.NewFile(uintptr(tunFd), "tun")
 	}
 	r := NewRouter(wl)
+	SetActiveRouter(r)
 	SetActiveProtect(protect)
 	dnsRewriter := NewDNSRewriter(wl, r, protect, stats)
 	if mgr != nil && mgr.ActiveMode() == ModePureProxy {
@@ -54,6 +56,14 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 	if err := mgr.StartRealTunnel(e.onTunnelRx); err != nil {
 		e.Close()
 		return nil, err
+	}
+	if r.Mode() == RouteManualTunnel || r.Mode() == RouteAuto {
+		ds, dErr := StartDirectStack(ctx, r, mgr, stats, protect, e.onTunnelRx)
+		if dErr != nil {
+			Logf("[route] DirectStack 启动失败，降级仅用主通道: %v", dErr)
+		} else {
+			e.direct = ds
+		}
 	}
 	return e, nil
 }
@@ -162,11 +172,22 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
-	if e.router.ShouldBypassAddr(dstAddr) {
-		if e.stats != nil {
-			e.stats.IncBypass()
+	if e.router.Mode() == RouteBypassWhitelist {
+		if e.router.ShouldBypassAddr(dstAddr) {
+			if e.stats != nil {
+				e.stats.IncBypass()
+			}
+			return
 		}
-		return
+	} else {
+		if !e.router.ShouldTunnelAddr(dstAddr) {
+			if e.direct != nil {
+				e.direct.PushPacket(pkt)
+			} else if e.stats != nil {
+				e.stats.IncBypass()
+			}
+			return
+		}
 	}
 
 	if e.stats != nil {
@@ -185,6 +206,9 @@ func (e *Engine) writeBackToTUN(pkt []byte) {
 
 func (e *Engine) Close() {
 	e.closeOnce.Do(func() {
+		if e.direct != nil {
+			e.direct.Close()
+		}
 		if e.mgr != nil {
 			e.mgr.Close()
 		}

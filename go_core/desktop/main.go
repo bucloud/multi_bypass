@@ -230,6 +230,16 @@ func main() {
 		_, _ = w.Write([]byte(core.DumpLogs()))
 	})
 
+	mux.HandleFunc("/auto_routes", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetAutoRouteStatusJSON()))
+	})
+
+	mux.HandleFunc("/reset_auto_routes", func(w http.ResponseWriter, r *http.Request) {
+		core.ResetAutoRoutes()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("/clear_logs", func(w http.ResponseWriter, r *http.Request) {
 		core.ClearLogs()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

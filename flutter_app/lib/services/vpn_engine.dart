@@ -238,6 +238,29 @@ class VpnEngine {
     return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
+  Future<Map<String, dynamic>> getAutoRouteStatus() async {
+    try {
+      if (isDesktop) {
+        final raw = await _desktopGet('/auto_routes');
+        return jsonDecode(raw) as Map<String, dynamic>;
+      }
+      final raw = await _method.invokeMethod<String>('getAutoRouteStatus');
+      return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> resetAutoRoutes() async {
+    try {
+      if (isDesktop) {
+        await _desktopPost('/reset_auto_routes', {});
+        return;
+      }
+      await _method.invokeMethod('resetAutoRoutes');
+    } catch (_) {}
+  }
+
   Future<void> resetPenalties() async {
     if (isDesktop) {
       await _desktopPost('/reset_penalties', {});
@@ -286,8 +309,14 @@ class VpnEngine {
 
   Future<void> connect({
     required Map<String, dynamic> node,
+    String routeMode = 'bypass_whitelist',
     required List<String> whitelistCidrs,
     required List<String> whitelistDomains,
+    List<String> tunnelCidrs = const [],
+    List<String> tunnelDomains = const [],
+    int autoRttThresholdMs = 200,
+    int autoTimeoutCount = 2,
+    int autoPromoteTtlSec = 600,
     Map<String, String> dnsRewrites = const {},
     int forceMode = 0,
     int mtu = 1380,
@@ -296,8 +325,14 @@ class VpnEngine {
     final clientIp = (node['client_ip'] as String?) ?? '10.172.96.2/24';
     final ipOnly = clientIp.split('/').first;
     final whitelistJson = jsonEncode({
+      'route_mode': routeMode,
       'cidrs': whitelistCidrs,
       'domains': whitelistDomains,
+      'tunnel_cidrs': tunnelCidrs,
+      'tunnel_domains': tunnelDomains,
+      'auto_rtt_threshold_ms': autoRttThresholdMs,
+      'auto_timeout_count': autoTimeoutCount,
+      'auto_promote_ttl_sec': autoPromoteTtlSec,
       'dns_rewrites': dnsRewrites,
     });
 

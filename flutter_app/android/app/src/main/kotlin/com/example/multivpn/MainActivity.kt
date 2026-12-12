@@ -157,6 +157,11 @@ class MainActivity : FlutterActivity() {
                         val err = Mobile.setTuningConfig(cfgJson)
                         result.success(err ?: "")
                     }
+                    "getAutoRouteStatus" -> result.success(Mobile.getAutoRouteStatusJSON())
+                    "resetAutoRoutes" -> {
+                        Mobile.resetAutoRoutes()
+                        result.success(true)
+                    }
                     "resetPenalties" -> {
                         Mobile.resetPenalties()
                         result.success(true)

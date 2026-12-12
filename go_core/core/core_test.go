@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -93,3 +94,50 @@ func TestTuningConfigDefaults(t *testing.T) {
 	}
 	_ = SetTuningConfigJSON(`{}`)
 }
+
+func TestManualAndAutoRouter(t *testing.T) {
+	manual := NewRouter(WhitelistConfig{
+		RouteMode:   "manual_tunnel",
+		TunnelCIDRs: []string{"1.1.1.0/24"},
+		CIDRs:       []string{"10.0.0.0/8"},
+	})
+	if manual.ShouldTunnelAddr(netipAddrMust("8.8.8.8")) {
+		t.Fatal("expected 8.8.8.8 to direct-send in manual_tunnel")
+	}
+	if !manual.ShouldTunnelAddr(netipAddrMust("1.1.1.1")) {
+		t.Fatal("expected 1.1.1.1 to tunnel in manual_tunnel")
+	}
+
+	autoR := NewRouter(WhitelistConfig{
+		RouteMode:          "auto_route",
+		AutoRTTThresholdMs: 150,
+		AutoTimeoutCount:   2,
+		AutoPromoteTTLSec:  60,
+	})
+	ipA := netipAddrMust("9.9.9.9")
+	if autoR.ShouldTunnelAddr(ipA) {
+		t.Fatal("expected default direct-send in auto_route")
+	}
+	if autoR.RecordDirectSuccess(ipA, 50) {
+		t.Fatal("50ms should not promote")
+	}
+	if !autoR.RecordDirectSuccess(ipA, 220) {
+		t.Fatal("220ms >= 150ms should promote")
+	}
+	if !autoR.ShouldTunnelAddr(ipA) {
+		t.Fatal("expected promoted IP to tunnel")
+	}
+
+	ipB := netipAddrMust("4.2.2.1")
+	if autoR.RecordDirectFailure(ipB, "timeout 1") {
+		t.Fatal("1st timeout should not promote when threshold=2")
+	}
+	if !autoR.RecordDirectFailure(ipB, "timeout 2") {
+		t.Fatal("2nd timeout should promote")
+	}
+	if !autoR.ShouldTunnelAddr(ipB) {
+		t.Fatal("expected timeout-promoted IP to tunnel")
+	}
+}
+
+func netipAddrMust(s string) netip.Addr { a, _ := netip.ParseAddr(s); return a }

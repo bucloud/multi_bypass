@@ -382,29 +382,36 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 	}
 
 	var v6Alive, v4Alive []string
-	var minRtt int64 = -1
+	var v4Min int64 = -1
+	var v6Min int64 = -1
 	for range m.node.WGEndpoints {
 		r := <-ch
 		if r.ep == "" {
 			continue
 		}
-		if minRtt < 0 || r.rtt < minRtt {
-			minRtt = r.rtt
-		}
 		host, _, err := net.SplitHostPort(r.ep)
 		if err == nil {
 			if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+				if v6Min < 0 || r.rtt < v6Min {
+					v6Min = r.rtt
+				}
 				v6Alive = append(v6Alive, r.ep)
 				continue
 			}
 		}
+		if v4Min < 0 || r.rtt < v4Min {
+			v4Min = r.rtt
+		}
 		v4Alive = append(v4Alive, r.ep)
 	}
 
-	if len(v6Alive) > 0 {
-		return v6Alive, minRtt
+	if len(v6Alive) > 0 && (len(v4Alive) == 0 || v6Min <= v4Min+15) {
+		return v6Alive, v6Min
 	}
-	return v4Alive, minRtt
+	if len(v4Alive) > 0 {
+		return v4Alive, v4Min
+	}
+	return v6Alive, v6Min
 }
 
 func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {

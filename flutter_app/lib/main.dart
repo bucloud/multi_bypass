@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/vpn_engine.dart';
@@ -48,6 +49,14 @@ class _HomePageState extends State<HomePage> {
 
   final _cidrCtrl = TextEditingController(text: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10');
   final _domainCtrl = TextEditingController(text: 'local,lan');
+  String _routeMode = 'bypass_whitelist';
+  final _tunnelCidrCtrl = TextEditingController();
+  final _tunnelDomainCtrl = TextEditingController();
+  final _routeSourceUrlCtrl = TextEditingController(text: 'https://www.cloudflare.com/ips-v4');
+  final _autoRttCtrl = TextEditingController(text: '200');
+  final _autoTimeoutCtrl = TextEditingController(text: '2');
+  final _autoTtlCtrl = TextEditingController(text: '600');
+  bool _fetchingRoutes = false;
   final _dnsRewriteCtrl = TextEditingController(text: 'ads.example.com=0.0.0.0');
   final _trustedSsidCtrl = TextEditingController();
   bool _autoRuleEnabled = false;
@@ -71,7 +80,7 @@ class _HomePageState extends State<HomePage> {
   Map? _testResult;
   Map _stats = {};
   Map<String, dynamic> _netInfo = {};
-  String _appVersion = '0.0.8';
+  String _appVersion = '0.1.0';
   int _appBuild = 1;
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');
@@ -158,8 +167,15 @@ class _HomePageState extends State<HomePage> {
       _manualWgEndpointCtrl.text = prefs.getString('manual_wg_ep') ?? _manualWgEndpointCtrl.text;
       _manualWgPubkeyCtrl.text = prefs.getString('manual_wg_pub') ?? '';
       _manualClientPrivCtrl.text = prefs.getString('manual_cli_priv') ?? '';
+      _routeMode = prefs.getString('route_mode') ?? 'bypass_whitelist';
       _cidrCtrl.text = prefs.getString('cidrs') ?? _cidrCtrl.text;
       _domainCtrl.text = prefs.getString('domains') ?? _domainCtrl.text;
+      _tunnelCidrCtrl.text = prefs.getString('tunnel_cidrs') ?? '';
+      _tunnelDomainCtrl.text = prefs.getString('tunnel_domains') ?? '';
+      _routeSourceUrlCtrl.text = prefs.getString('route_source_url') ?? _routeSourceUrlCtrl.text;
+      _autoRttCtrl.text = (prefs.getInt('auto_rtt_ms') ?? 200).toString();
+      _autoTimeoutCtrl.text = (prefs.getInt('auto_timeout_cnt') ?? 2).toString();
+      _autoTtlCtrl.text = (prefs.getInt('auto_promote_ttl') ?? 600).toString();
       _dnsRewriteCtrl.text = prefs.getString('dns_rewrites') ?? _dnsRewriteCtrl.text;
       _useManualNode = prefs.getBool('use_manual') ?? false;
       _h2Insecure = prefs.getBool('h2_insecure') ?? false;
@@ -206,8 +222,15 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('manual_wg_ep', _manualWgEndpointCtrl.text.trim());
     await prefs.setString('manual_wg_pub', _manualWgPubkeyCtrl.text.trim());
     await prefs.setString('manual_cli_priv', _manualClientPrivCtrl.text.trim());
+    await prefs.setString('route_mode', _routeMode);
     await prefs.setString('cidrs', _cidrCtrl.text.trim());
     await prefs.setString('domains', _domainCtrl.text.trim());
+    await prefs.setString('tunnel_cidrs', _tunnelCidrCtrl.text.trim());
+    await prefs.setString('tunnel_domains', _tunnelDomainCtrl.text.trim());
+    await prefs.setString('route_source_url', _routeSourceUrlCtrl.text.trim());
+    await prefs.setInt('auto_rtt_ms', int.tryParse(_autoRttCtrl.text.trim()) ?? 200);
+    await prefs.setInt('auto_timeout_cnt', int.tryParse(_autoTimeoutCtrl.text.trim()) ?? 2);
+    await prefs.setInt('auto_promote_ttl', int.tryParse(_autoTtlCtrl.text.trim()) ?? 600);
     await prefs.setString('dns_rewrites', _dnsRewriteCtrl.text.trim());
     await prefs.setBool('use_manual', _useManualNode);
     await prefs.setBool('h2_insecure', _h2Insecure);
@@ -549,10 +572,17 @@ class _HomePageState extends State<HomePage> {
     _addAppLog('发起连接: node=${node['id']} mode=$_forceMode hasPriv=${(node['client_privkey'] ?? '').toString().isNotEmpty}');
     await _engine.connect(
       node: node,
-      whitelistCidrs: _cidrCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
-      whitelistDomains: _domainCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+      routeMode: _routeMode,
+      whitelistCidrs: _cidrCtrl.text.split(RegExp(r'[,\s]+')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+      whitelistDomains: _domainCtrl.text.split(RegExp(r'[,\s]+')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+      tunnelCidrs: _tunnelCidrCtrl.text.split(RegExp(r'[,\s]+')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+      tunnelDomains: _tunnelDomainCtrl.text.split(RegExp(r'[,\s]+')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+      autoRttThresholdMs: int.tryParse(_autoRttCtrl.text.trim()) ?? 200,
+      autoTimeoutCount: int.tryParse(_autoTimeoutCtrl.text.trim()) ?? 2,
+      autoPromoteTtlSec: int.tryParse(_autoTtlCtrl.text.trim()) ?? 600,
       dnsRewrites: _parseDnsRewrites(),
       forceMode: _forceMode,
+      mtu: (tm['mtu'] as int?) ?? 1380,
     );
   }
 
@@ -568,6 +598,113 @@ class _HomePageState extends State<HomePage> {
     if (_status == 'CONNECTING') return Colors.orange;
     if (_status == 'ERROR') return Colors.red;
     return Colors.grey;
+  }
+
+  List<String> _extractCidrsFromText(String raw) {
+    final re = RegExp(r'(?<![\w.:/])((?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?|[0-9a-fA-F:]+:[0-9a-fA-F:]*(?:/\d{1,3})?)(?![\w.:/])');
+    final out = <String>{};
+    for (final line in raw.split('\n')) {
+      final clean = line.split('#').first.split('//').first.trim();
+      if (clean.isEmpty) continue;
+      for (final m in re.allMatches(clean)) {
+        final cand = m.group(1) ?? '';
+        if (cand.contains('/') || cand.contains('.')) {
+          out.add(cand);
+        }
+      }
+    }
+    return out.toList();
+  }
+
+  Future<void> _fetchRemoteCidrs({required bool append, String? overrideUrl}) async {
+    final targetUrl = (overrideUrl ?? _routeSourceUrlCtrl.text).trim();
+    if (!targetUrl.startsWith('http')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请输入有效的 HTTP/HTTPS 路由段列表地址')));
+      return;
+    }
+    setState(() => _fetchingRoutes = true);
+    try {
+      final resp = await http.get(Uri.parse(targetUrl)).timeout(const Duration(seconds: 12));
+      if (resp.statusCode != 200) {
+        throw Exception('HTTP ${resp.statusCode}');
+      }
+      final fetched = _extractCidrsFromText(resp.body);
+      if (fetched.isEmpty) {
+        throw Exception('未解析到有效 CIDR 路由段');
+      }
+      final merged = <String>{};
+      if (append) {
+        merged.addAll(_tunnelCidrCtrl.text.split(RegExp(r'[,\s]+')).map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+      merged.addAll(fetched);
+      setState(() {
+        _tunnelCidrCtrl.text = merged.join(', ');
+      });
+      _addAppLog('已获取 ${fetched.length} 条路由段 ($targetUrl)');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('成功导入 ${fetched.length} 条路由段（当前共 ${merged.length} 条）')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('获取路由段失败: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _fetchingRoutes = false);
+    }
+  }
+
+  Future<void> _showAutoRouteDialog() async {
+    final data = await _engine.getAutoRouteStatus();
+    final entries = (data['entries'] as List?) ?? [];
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('自动路由实时状态'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: entries.isEmpty
+              ? const Text('暂无已探测或升级走通道的目标 IP。
+连接并在「自动路由」模式下访问网络后，触发高 RTT 或超时的目标会显示在此处。')
+              : ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: entries.length,
+                  separatorBuilder: (_, __) => const Divider(height: 8),
+                  itemBuilder: (_, i) {
+                    final e = entries[i] as Map;
+                    final promoted = e['promoted'] == true;
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        promoted ? Icons.alt_route : Icons.arrow_forward,
+                        color: promoted ? Colors.orange : Colors.green,
+                      ),
+                      title: Text('${e['ip']}'),
+                      subtitle: Text(
+                        promoted
+                            ? '已切走通道 · ${e['reason']} · 剩余 ${e['expires_in_sec']}s'
+                            : '直连正常 · RTT ${e['last_rtt_ms']}ms · 失败 ${e['fail_count']}次',
+                      ),
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await _engine.resetAutoRoutes();
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空自动路由升级缓存')));
+              }
+            },
+            child: const Text('清空缓存'),
+          ),
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+        ],
+      ),
+    );
   }
 
   // 1. 状态页
@@ -1123,11 +1260,163 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         const SizedBox(height: 12),
-        TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '白名单 CIDR')),
-        const SizedBox(height: 12),
-        TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '白名单域名')),
-        const SizedBox(height: 12),
-        TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写 (域名=IP)')),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('路由策略', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: _routeMode,
+                  decoration: const InputDecoration(labelText: '分流模式'),
+                  items: const [
+                    DropdownMenuItem(value: 'bypass_whitelist', child: Text('绕过白名单（默认走通道）')),
+                    DropdownMenuItem(value: 'manual_tunnel', child: Text('手动路由段（默认直连，指定段走通道）')),
+                    DropdownMenuItem(value: 'auto_route', child: Text('自动路由（默认直连，高RTT/超时切通道）')),
+                  ],
+                  onChanged: (v) => setState(() => _routeMode = v ?? 'bypass_whitelist'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _routeMode == 'bypass_whitelist'
+                      ? '默认全部流量走通道，仅下方直连白名单 CIDR/域名绕过。'
+                      : _routeMode == 'manual_tunnel'
+                          ? '默认直接送出；仅命中下方「代理路由段」或「代理域名」的流量走通道。'
+                          : '默认直接送出并实时探测直连质量；直连 RTT ≥ 阈值或连续超时达到次数后，自动升级走通道。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (_routeMode == 'manual_tunnel') ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _tunnelCidrCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: '代理路由段 CIDR（走通道，逗号或换行分隔）',
+                      hintText: '例如: 1.1.1.0/24, 104.16.0.0/12',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _tunnelDomainCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '代理域名（走通道，逗号分隔）',
+                      hintText: '例如: github.com, openai.com',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _routeSourceUrlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '在线路由段列表 URL',
+                      hintText: 'https://www.cloudflare.com/ips-v4',
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true),
+                          icon: _fetchingRoutes
+                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.download, size: 16),
+                          label: const Text('拉取并追加'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: false),
+                          icon: const Icon(Icons.sync, size: 16),
+                          label: const Text('拉取并覆盖'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      ActionChip(
+                        label: const Text('Cloudflare IPv4'),
+                        onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true, overrideUrl: 'https://www.cloudflare.com/ips-v4'),
+                      ),
+                      ActionChip(
+                        label: const Text('Cloudflare IPv6'),
+                        onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true, overrideUrl: 'https://www.cloudflare.com/ips-v6'),
+                      ),
+                      ActionChip(
+                        label: const Text('Telegram CIDR'),
+                        onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true, overrideUrl: 'https://core.telegram.org/resources/cidr.txt'),
+                      ),
+                    ],
+                  ),
+                ],
+                if (_routeMode == 'auto_route') ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _autoRttCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'RTT 阈值 (ms)'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _autoTimeoutCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '超时切换次数'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _autoTtlCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: '缓存(秒)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _showAutoRouteDialog,
+                          icon: const Icon(Icons.alt_route, size: 16),
+                          label: const Text('查看自动路由状态'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () async {
+                          await _engine.resetAutoRoutes();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已清空自动路由缓存')));
+                          }
+                        },
+                        child: const Text('清空缓存'),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 10),
+                TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '直连白名单 CIDR（始终直连）')),
+                const SizedBox(height: 8),
+                TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '直连白名单域名（始终直连）')),
+                const SizedBox(height: 8),
+                TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写 (域名=IP)')),
+              ],
+            ),
+          ),
+        ),
         const SizedBox(height: 16),
         Card(
           child: Padding(

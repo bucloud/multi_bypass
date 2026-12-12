@@ -588,3 +588,74 @@ func (p *PureProxyTunnel) Close() {
 		}
 	})
 }
+
+func StartPureProxyOneShotWSS(ctx context.Context, fallbackURL, authToken string, insecureTLS bool, target string, local net.Conn) (*PureProxyTunnel, error) {
+	u, err := url.Parse(strings.TrimSpace(fallbackURL))
+	if err != nil {
+		return nil, err
+	}
+	wsURL := *u
+	wsURL.Scheme = "wss"
+	wsURL.Path = "/tunnel"
+	q := wsURL.Query()
+	q.Set("target", target)
+	q.Del("insecure")
+	q.Del("skip_verify")
+	wsURL.RawQuery = q.Encode()
+
+	cfg := GetTuningConfig()
+	bufBytes := cfg.WSBufferKB * 1024
+	wsTLS := buildFallbackTLSConfig(u, insecureTLS)
+	wsTLS.NextProtos = []string{"http/1.1"}
+	dialer := websocket.Dialer{
+		NetDialContext:   SmartDialContext,
+		HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
+		ReadBufferSize:   bufBytes,
+		WriteBufferSize:  bufBytes,
+		TLSClientConfig:  wsTLS,
+	}
+	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
+	ws, _, err := dialer.DialContext(ctx, wsURL.String(), hdr)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		defer ws.Close()
+		defer local.Close()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer ws.Close()
+			buf := make([]byte, 32*1024)
+			for {
+				n, rErr := local.Read(buf)
+				if n > 0 {
+					if wErr := ws.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+						return
+					}
+				}
+				if rErr != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			defer local.Close()
+			for {
+				mt, data, rErr := ws.ReadMessage()
+				if rErr != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage && len(data) > 0 {
+					if _, wErr := local.Write(data); wErr != nil {
+						return
+					}
+				}
+			}
+		}()
+		wg.Wait()
+	}()
+	return nil, nil
+}

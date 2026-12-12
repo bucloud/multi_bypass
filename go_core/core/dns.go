@@ -223,7 +223,7 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			return wrapUDPIPv4Response(ipPkt, ihl, dnsResp), false, true
 		}
 	}
-	if d.router != nil && d.router.ShouldBypassDomain(qname) {
+	if d.router != nil && !d.router.ShouldTunnelDomain(qname) {
 		if d.stats != nil {
 			d.stats.IncBypass()
 		}
@@ -231,6 +231,9 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 		dnsCopy := append([]byte(nil), dnsPayload...)
 		go func() {
 			respPayload, err := d.forwardDNS(dnsCopy, d.directDNS)
+			if (err != nil || len(respPayload) == 0) && d.tunnelAllDNS {
+				respPayload, err = ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
+			}
 			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
 				onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
 			}
