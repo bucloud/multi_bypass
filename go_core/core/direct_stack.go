@@ -111,7 +111,7 @@ func StartDirectStack(parent context.Context, router *Router, mgr *TunnelManager
 		}
 		dstIPStr := id.LocalAddress.String()
 		target := net.JoinHostPort(dstIPStr, strconv.Itoa(int(id.LocalPort)))
-		clientConn := gonet.NewUDPConn(&wq, udpEP)
+		clientConn := gonet.NewUDPConn(s, &wq, udpEP)
 		if clientConn == nil {
 			return
 		}
