@@ -11,7 +11,7 @@ on:
 
 jobs:
   release-ios:
-    runs-on: self-hosted
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
