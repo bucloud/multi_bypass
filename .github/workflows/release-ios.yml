@@ -19,7 +19,7 @@ jobs:
           go-version: '1.23'
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.22.0'
+          flutter-version: '3.27.4'
 
       - name: Build VpnCore.xcframework
         run: |

@@ -21,7 +21,7 @@ jobs:
         run: choco install unzip -y
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.22.0'
+          flutter-version: '3.27.4'
 
       - name: Build multivpn-core.exe & download Wintun
         shell: pwsh
