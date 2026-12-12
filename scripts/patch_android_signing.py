@@ -1,7 +1,9 @@
+import re
 from pathlib import Path
 
 
 def patch():
+    patched = False
     bg = Path("flutter_app/android/app/build.gradle")
     if bg.exists():
         txt = bg.read_text(encoding="utf-8")
@@ -24,9 +26,14 @@ def patch():
         if "signingConfigs {" not in txt:
             assert "    buildTypes {" in txt, "buildTypes block not found in build.gradle"
             txt = txt.replace("    buildTypes {", sc, 1)
-        txt = txt.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
-        txt = txt.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+        txt = re.sub(
+            r'signingConfig\s*=?\s*signingConfigs\.(?:getByName\("debug"\)|debug)',
+            "signingConfig signingConfigs.release",
+            txt,
+        )
+        assert "signingConfigs.release" in txt, "Failed to wire signingConfigs.release in build.gradle"
         bg.write_text(txt, encoding="utf-8")
+        patched = True
 
     bgk = Path("flutter_app/android/app/build.gradle.kts")
     if bgk.exists():
@@ -51,8 +58,16 @@ def patch():
         if "signingConfigs {" not in txt:
             assert "    buildTypes {" in txt, "buildTypes block not found in build.gradle.kts"
             txt = imports + txt.replace("    buildTypes {", sc, 1)
-        txt = txt.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+        txt = re.sub(
+            r'signingConfig\s*=\s*signingConfigs\.(?:getByName\("debug"\)|debug)',
+            'signingConfig = signingConfigs.getByName("release")',
+            txt,
+        )
+        assert 'getByName("release")' in txt, "Failed to wire release signingConfig in build.gradle.kts"
         bgk.write_text(txt, encoding="utf-8")
+        patched = True
+
+    assert patched, "No build.gradle or build.gradle.kts found to patch"
 
 
 if __name__ == "__main__":

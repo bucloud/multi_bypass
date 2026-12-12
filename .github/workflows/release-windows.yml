@@ -11,7 +11,7 @@ on:
 
 jobs:
   release-windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -58,4 +58,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: flutter_app/build/MultiChannelVPN-*-windows-x64.zip
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true

@@ -82,10 +82,14 @@ jobs:
           fi
           flutter build apk --release --target-platform android-arm64 --build-name="$VER_NAME" --build-number="${BUILD_NUM}" --dart-define=GH_UPDATE_TOKEN="${{ secrets.UPDATE_GH_TOKEN }}"
           cp build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk"
+          CERT_INFO=$(keytool -printcert -jarfile "build/app/outputs/flutter-apk/MultiChannelVPN-${VER_NAME}-arm64.apk")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "Android Debug"; then echo "ERROR: APK is still signed with Android Debug key!"; exit 1; fi
 
       - name: Publish Android to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: flutter_app/build/app/outputs/flutter-apk/MultiChannelVPN-*-arm64.apk
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true

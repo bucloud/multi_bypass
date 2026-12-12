@@ -192,6 +192,10 @@ func handleConnect(w http.ResponseWriter, r *http.Request, token string) {
 		http.Error(w, "Invalid CONNECT target", http.StatusBadRequest)
 		return
 	}
+	if r.Header.Get("X-Pure-Probe") == "1" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 
 	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
 	targetConn, err := dialer.DialContext(r.Context(), "tcp", host)

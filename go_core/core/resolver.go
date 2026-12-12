@@ -10,20 +10,54 @@ import (
 	"io"
 	"net"
 	"net/http"
-
-	"github.com/quic-go/quic-go"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
-)
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+)
 
 var (
-	v6CheckMu   sync.Mutex
-	v6CheckOK   bool
-	v6CheckExp  time.Time
+	v6CheckMu  sync.Mutex
+	v6CheckOK  bool
+	v6CheckExp time.Time
+
+	protectMu     sync.RWMutex
+	activeProtect ProtectFunc
+
+	dohClientOnce sync.Once
+	dohClient     *http.Client
 )
+
+func SetActiveProtect(fn ProtectFunc) {
+	protectMu.Lock()
+	activeProtect = fn
+	protectMu.Unlock()
+}
+
+func getActiveProtect() ProtectFunc {
+	protectMu.RLock()
+	fn := activeProtect
+	protectMu.RUnlock()
+	return fn
+}
+
+func protectedDialer(timeout time.Duration, protect ProtectFunc) *net.Dialer {
+	d := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	if protect == nil {
+		protect = getActiveProtect()
+	}
+	if protect != nil {
+		d.Control = func(network, address string, c syscall.RawConn) error {
+			_ = c.Control(func(fd uintptr) { protect(int32(fd)) })
+			return nil
+		}
+	}
+	return d
+}
 
 // HasIPv6Connectivity 通过内核路由表快速判断本机是否具备公网 IPv6 出站能力（无发包）
 func HasIPv6Connectivity() bool {
@@ -33,7 +67,7 @@ func HasIPv6Connectivity() bool {
 		return v6CheckOK
 	}
 	ok := false
-	c, err := net.DialTimeout("udp6", "[2001:4860:4860::8888]:53", 300*time.Millisecond)
+	c, err := protectedDialer(300*time.Millisecond, nil).Dial("udp6", "[2001:4860:4860::8888]:53")
 	if err == nil {
 		if la, isUDP := c.LocalAddr().(*net.UDPAddr); isUDP && la.IP != nil && !la.IP.IsLoopback() && !la.IP.IsLinkLocalUnicast() {
 			ok = true
@@ -76,19 +110,19 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+		return protectedDialer(timeout, nil).DialContext(ctx, network, addr)
 	}
 	if net.ParseIP(host) != nil {
-		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+		return protectedDialer(timeout, nil).DialContext(ctx, network, addr)
 	}
 
 	ips, err := ResolveHostMulti(ctx, host)
 	if err != nil || len(ips) == 0 {
-		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+		return protectedDialer(timeout, nil).DialContext(ctx, network, addr)
 	}
 
 	if len(ips) == 1 {
-		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, net.JoinHostPort(ips[0], port))
+		return protectedDialer(timeout, nil).DialContext(ctx, network, net.JoinHostPort(ips[0], port))
 	}
 
 	// Happy Eyeballs 并发竞速：避免不可达的 IPv6/IPv4 串行超时拖死握手
@@ -102,7 +136,7 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 	ch := make(chan dialRes, len(ips))
 	for _, ip := range ips {
 		go func(targetIP string) {
-			d := &net.Dialer{Timeout: timeout}
+			d := protectedDialer(timeout, nil)
 			c, dErr := d.DialContext(raceCtx, network, net.JoinHostPort(targetIP, port))
 			select {
 			case ch <- dialRes{conn: c, err: dErr}:
@@ -164,7 +198,7 @@ func ResolveHostMulti(ctx context.Context, host string) ([]string, error) {
 		r := &net.Resolver{
 			PreferGo: true,
 			Dial: func(dCtx context.Context, network, address string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 1500 * time.Millisecond}).DialContext(dCtx, "udp", dnsServer)
+				return protectedDialer(1500*time.Millisecond, nil).DialContext(dCtx, "udp", dnsServer)
 			},
 		}
 		qCtx, c2 := context.WithTimeout(ctx, 2*time.Second)
@@ -197,6 +231,23 @@ func cacheDNS(host string, ips []string) {
 	dnsCacheMu.Unlock()
 }
 
+func sharedDoHClient() *http.Client {
+	dohClientOnce.Do(func() {
+		dohClient = &http.Client{
+			Timeout: 3 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return protectedDialer(3*time.Second, nil).DialContext(ctx, network, addr)
+				},
+				MaxIdleConns:        16,
+				IdleConnTimeout:     30 * time.Second,
+				TLSHandshakeTimeout: 3 * time.Second,
+			},
+		}
+	})
+	return dohClient
+}
+
 func lookupDoH(ctx context.Context, host string) ([]string, error) {
 	dCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
@@ -206,8 +257,7 @@ func lookupDoH(ctx context.Context, host string) ([]string, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/dns-json")
-	client := &http.Client{Timeout: 2500 * time.Millisecond}
-	resp, err := client.Do(req)
+	resp, err := sharedDoHClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -261,10 +311,21 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 			lastErr = lErr
 			continue
 		}
-		c := tlsCfg.Clone()
+		if p := getActiveProtect(); p != nil {
+			if sc, sErr := udpConn.SyscallConn(); sErr == nil {
+				_ = sc.Control(func(fd uintptr) { p(int32(fd)) })
+			}
+		}
+		var c *tls.Config
+		if tlsCfg != nil {
+			c = tlsCfg.Clone()
+		} else {
+			c = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
 		if c.ServerName == "" {
 			c.ServerName = host
 		}
+		c.NextProtos = []string{http3.NextProtoH3}
 		conn, qErr := quic.DialEarly(ctx, udpConn, udpAddr, c, quicCfg)
 		if qErr == nil {
 			return conn, nil
@@ -278,28 +339,29 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 	return nil, fmt.Errorf("HTTP/3 连接失败 %s", addr)
 }
 
+var dohSemaphore = make(chan struct{}, 16)
+var _ atomic.Bool
+
 // ResolveDNSWireOverHTTPS 通过 RFC 8484 DoH 解析二进制 DNS 请求，供纯代理模式使用
 func ResolveDNSWireOverHTTPS(ctx context.Context, query []byte, protect ProtectFunc) ([]byte, error) {
+	if protect != nil && getActiveProtect() == nil {
+		SetActiveProtect(protect)
+	}
+	select {
+	case dohSemaphore <- struct{}{}:
+		defer func() { <-dohSemaphore }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	dCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	d := &net.Dialer{Timeout: 3 * time.Second}
-	if protect != nil {
-		d.Control = func(network, address string, c syscall.RawConn) error {
-			_ = c.Control(func(fd uintptr) { protect(int32(fd)) })
-			return nil
-		}
-	}
-	client := &http.Client{
-		Timeout:   3 * time.Second,
-		Transport: &http.Transport{DialContext: d.DialContext},
-	}
 	req, err := http.NewRequestWithContext(dCtx, http.MethodPost, "https://1.1.1.1/dns-query", bytes.NewReader(query))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
-	resp, err := client.Do(req)
+	resp, err := sharedDoHClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

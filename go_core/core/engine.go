@@ -33,6 +33,7 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		f = os.NewFile(uintptr(tunFd), "tun")
 	}
 	r := NewRouter(wl)
+	SetActiveProtect(protect)
 	dnsRewriter := NewDNSRewriter(wl, r, protect, stats)
 	if mgr != nil && mgr.ActiveMode() == ModePureProxy {
 		dnsRewriter.tunnelAllDNS = true
@@ -145,10 +146,9 @@ func (e *Engine) handlePacket(pkt []byte) {
 	var dstAddr netip.Addr
 	switch ipVer {
 	case 4:
-		if respPkt, handled := e.dns.HandleUDPPacket(pkt); handled {
-			e.writeBackToTUN(respPkt)
-			if e.stats != nil {
-				e.stats.AddRx(uint64(len(respPkt)))
+		if respPkt, asyncPending, handled := e.dns.HandleUDPPacketAsync(pkt, e.onTunnelRx); handled {
+			if !asyncPending && len(respPkt) > 0 {
+				e.onTunnelRx(respPkt)
 			}
 			return
 		}

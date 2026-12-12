@@ -49,7 +49,7 @@ jobs:
             -derivedDataPath build/ios_derived \
             TARGETED_DEVICE_FAMILY="1,2" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            FRAMEWORK_SEARCH_PATHS='$(inherited) "$(SRCROOT)/Frameworks/VpnCore.xcframework/ios-arm64"' \
+            FRAMEWORK_SEARCH_PATHS='$(inherited) "$(SRCROOT)/Frameworks/VpnCore.xcframework/ios-arm64" "$(SRCROOT)/../Frameworks/VpnCore.xcframework/ios-arm64"' \
             OTHER_LDFLAGS='$(inherited) -framework VpnCore' \
             build
           mkdir -p build/ios/Payload
@@ -61,4 +61,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: flutter_app/build/ios/MultiChannelVPN-*-unsigned.ipa
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true

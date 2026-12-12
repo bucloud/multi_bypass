@@ -196,3 +196,57 @@ func ipv4Checksum(hdr []byte) uint16 {
 	}
 	return ^uint16(sum)
 }
+
+func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte)) ([]byte, bool, bool) {
+	if len(ipPkt) < 28 || (ipPkt[0]>>4) != 4 || ipPkt[9] != 17 {
+		return nil, false, false
+	}
+	ihl := int(ipPkt[0]&0x0f) * 4
+	if len(ipPkt) < ihl+8+12 {
+		return nil, false, false
+	}
+	dstPort := binary.BigEndian.Uint16(ipPkt[ihl+2 : ihl+4])
+	if dstPort != 53 {
+		return nil, false, false
+	}
+	dnsPayload := ipPkt[ihl+8:]
+	qname, qend, qtype := parseDNSQuestion(dnsPayload)
+	if qname == "" {
+		return nil, false, false
+	}
+	if qtype == 1 {
+		if ip, ok := d.matchRewrite(qname); ok {
+			dnsResp := buildARecordResponse(dnsPayload, qend, ip)
+			if d.stats != nil {
+				d.stats.IncDNSRewrite()
+			}
+			return wrapUDPIPv4Response(ipPkt, ihl, dnsResp), false, true
+		}
+	}
+	if d.router != nil && d.router.ShouldBypassDomain(qname) {
+		if d.stats != nil {
+			d.stats.IncBypass()
+		}
+		reqCopy := append([]byte(nil), ipPkt...)
+		dnsCopy := append([]byte(nil), dnsPayload...)
+		go func() {
+			respPayload, err := d.forwardDNS(dnsCopy, d.directDNS)
+			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
+				onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+			}
+		}()
+		return nil, true, true
+	}
+	if d.tunnelAllDNS {
+		reqCopy := append([]byte(nil), ipPkt...)
+		dnsCopy := append([]byte(nil), dnsPayload...)
+		go func() {
+			respPayload, err := ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
+			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
+				onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+			}
+		}()
+		return nil, true, true
+	}
+	return nil, false, false
+}
