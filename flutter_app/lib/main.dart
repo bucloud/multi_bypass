@@ -2078,3 +2078,93 @@ class _HomePageState extends State<HomePage> {
     );
   }
 }
+
+class _TrafficChartPainter extends CustomPainter {
+  final List<double> rxData;
+  final List<double> txData;
+  final Color gridColor;
+  final Color labelColor;
+  final String Function(double) peakFormatter;
+
+  _TrafficChartPainter({
+    required this.rxData,
+    required this.txData,
+    required this.gridColor,
+    required this.labelColor,
+    required this.peakFormatter,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    double maxVal = 1024;
+    for (final v in rxData) {
+      if (v > maxVal) maxVal = v;
+    }
+    for (final v in txData) {
+      if (v > maxVal) maxVal = v;
+    }
+    maxVal *= 1.15;
+
+    final gridPaint = Paint()
+      ..color = gridColor.withOpacity(0.45)
+      ..strokeWidth = 0.8;
+
+    for (var i = 0; i <= 2; i++) {
+      final y = size.height * (i / 2);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    void drawSeries(List<double> pts, Color color) {
+      if (pts.length < 2) return;
+      final linePath = Path();
+      final fillPath = Path();
+      final stepX = size.width / (pts.length - 1);
+      for (var i = 0; i < pts.length; i++) {
+        final x = i * stepX;
+        final ratio = (pts[i] / maxVal).clamp(0.0, 1.0);
+        final y = size.height - ratio * size.height;
+        if (i == 0) {
+          linePath.moveTo(x, y);
+          fillPath.moveTo(x, size.height);
+          fillPath.lineTo(x, y);
+        } else {
+          linePath.lineTo(x, y);
+          fillPath.lineTo(x, y);
+        }
+      }
+      fillPath.lineTo(size.width, size.height);
+      fillPath.close();
+
+      canvas.drawPath(
+        fillPath,
+        Paint()
+          ..color = color.withOpacity(0.14)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        linePath,
+        Paint()
+          ..color = color
+          ..strokeWidth = 2.0
+          ..style = PaintingStyle.stroke
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    drawSeries(txData, Colors.blue);
+    drawSeries(rxData, Colors.green);
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: '峰值刻度: ${peakFormatter(maxVal)}',
+        style: TextStyle(color: labelColor.withOpacity(0.75), fontSize: 10),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, const Offset(4, 2));
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrafficChartPainter oldDelegate) => true;
+}
+
