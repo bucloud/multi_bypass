@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/binary"
 	"net/netip"
 	"os"
 	"sync"
@@ -78,6 +79,9 @@ func (e *Engine) InjectPacket(pkt []byte) {
 }
 
 func (e *Engine) onTunnelRx(rxPkt []byte) {
+	if e.dns != nil {
+		e.dns.LearnTunnelDNSResponse(rxPkt)
+	}
 	e.writeBackToTUN(rxPkt)
 	if e.stats != nil {
 		e.stats.AddRx(uint64(len(rxPkt)))
@@ -172,6 +176,13 @@ func (e *Engine) handlePacket(pkt []byte) {
 		return
 	}
 
+	forceTunnelDNS := false
+	if ipVer == 4 && pkt[9] == 17 {
+		ihl := int(pkt[0]&0x0f) * 4
+		if len(pkt) >= ihl+8 && binary.BigEndian.Uint16(pkt[ihl+2:ihl+4]) == 53 {
+			forceTunnelDNS = true
+		}
+	}
 	if e.router.Mode() == RouteBypassWhitelist {
 		if e.router.ShouldBypassAddr(dstAddr) {
 			if e.stats != nil {
@@ -179,7 +190,7 @@ func (e *Engine) handlePacket(pkt []byte) {
 			}
 			return
 		}
-	} else {
+	} else if !forceTunnelDNS {
 		if !e.router.ShouldTunnelAddr(dstAddr) {
 			if e.direct != nil {
 				e.direct.PushPacket(pkt)

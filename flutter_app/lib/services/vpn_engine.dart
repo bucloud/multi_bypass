@@ -135,6 +135,19 @@ class VpnEngine {
     return resp.body;
   }
 
+  Future<Map<String, dynamic>> fetchCuratedRoutes(String cfApiUrl, String token) async {
+    final baseUrl = cfApiUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final resp = await http.get(
+      Uri.parse('$baseUrl/api/v1/routes'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      final bodySnip = resp.body.length > 200 ? resp.body.substring(0, 200) : resp.body;
+      throw Exception('GET $baseUrl/api/v1/routes 失败: HTTP ${resp.statusCode} $bodySnip');
+    }
+    return jsonDecode(resp.body) as Map<String, dynamic>;
+  }
+
   Future<List<Map<String, dynamic>>> fetchNodes(String cfApiUrl, String token) async {
     final resp = await http.get(
       Uri.parse('$cfApiUrl/api/v1/nodes'),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"strings"
 	"syscall"
 	"time"
@@ -245,11 +246,82 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 		dnsCopy := append([]byte(nil), dnsPayload...)
 		go func() {
 			respPayload, err := ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
-			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
-				onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+			if err == nil && len(respPayload) > 0 {
+				d.learnDNSAnswers(respPayload)
+				if onAsyncResp != nil {
+					onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+				}
 			}
 		}()
 		return nil, true, true
 	}
 	return nil, false, false
+}
+
+func (d *DNSRewriter) LearnTunnelDNSResponse(ipPkt []byte) {
+	if d == nil || d.router == nil || d.router.Mode() == RouteBypassWhitelist {
+		return
+	}
+	if len(ipPkt) < 28 || (ipPkt[0]>>4) != 4 || ipPkt[9] != 17 {
+		return
+	}
+	ihl := int(ipPkt[0]&0x0f) * 4
+	if len(ipPkt) < ihl+8+12 {
+		return
+	}
+	srcPort := binary.BigEndian.Uint16(ipPkt[ihl : ihl+2])
+	if srcPort != 53 {
+		return
+	}
+	d.learnDNSAnswers(ipPkt[ihl+8:])
+}
+
+func (d *DNSRewriter) learnDNSAnswers(dnsPayload []byte) {
+	if d == nil || d.router == nil || len(dnsPayload) < 12 {
+		return
+	}
+	// Must be DNS response (QR=1)
+	if (dnsPayload[2] & 0x80) == 0 {
+		return
+	}
+	qdCount := int(binary.BigEndian.Uint16(dnsPayload[4:6]))
+	anCount := int(binary.BigEndian.Uint16(dnsPayload[6:8]))
+	if qdCount < 1 || anCount < 1 {
+		return
+	}
+	qname, idx, _ := parseDNSQuestion(dnsPayload)
+	if qname == "" || !d.router.ShouldTunnelDomain(qname) {
+		return
+	}
+	for i := 0; i < anCount && idx+12 <= len(dnsPayload); i++ {
+		if (dnsPayload[idx] & 0xC0) == 0xC0 {
+			idx += 2
+		} else {
+			for idx < len(dnsPayload) {
+				l := int(dnsPayload[idx])
+				idx++
+				if l == 0 {
+					break
+				}
+				idx += l
+			}
+		}
+		if idx+10 > len(dnsPayload) {
+			break
+		}
+		rtype := binary.BigEndian.Uint16(dnsPayload[idx : idx+2])
+		rdlen := int(binary.BigEndian.Uint16(dnsPayload[idx+8 : idx+10]))
+		idx += 10
+		if idx+rdlen > len(dnsPayload) {
+			break
+		}
+		if rtype == 1 && rdlen == 4 {
+			addr := netip.AddrFrom4([4]byte(dnsPayload[idx : idx+4]))
+			d.router.PromoteTunnelAddr(addr, 15*time.Minute, "域名匹配: "+qname)
+		} else if rtype == 28 && rdlen == 16 {
+			addr := netip.AddrFrom16([16]byte(dnsPayload[idx : idx+16]))
+			d.router.PromoteTunnelAddr(addr, 15*time.Minute, "域名匹配: "+qname)
+		}
+		idx += rdlen
+	}
 }

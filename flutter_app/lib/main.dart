@@ -417,28 +417,56 @@ class _HomePageState extends State<HomePage> {
   void _showUpdateDialog(Map<String, dynamic> rel) {
     double progress = 0;
     bool downloading = false;
+    final notesScrollCtrl = ScrollController();
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           title: Text('发现新版本 ${rel['tag']}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('仓库: bucloud/multi_bypass'),
-              Text('当前版本: v$_appVersion (Build $_appBuild)'),
-              const SizedBox(height: 8),
-              if ((rel['notes'] ?? '').toString().isNotEmpty)
-                Text(rel['notes'].toString(), maxLines: 6, overflow: TextOverflow.ellipsis),
-              if (downloading) ...[
-                const SizedBox(height: 12),
-                LinearProgressIndicator(value: progress > 0 ? progress : null),
-                const SizedBox(height: 4),
-                Text('正在下载: ${(progress * 100).toStringAsFixed(1)}%'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('仓库: bucloud/multi_bypass'),
+                Text('当前版本: v$_appVersion (Build $_appBuild)'),
+                const SizedBox(height: 8),
+                if ((rel['notes'] ?? '').toString().isNotEmpty) ...[
+                  const Text('更新说明:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: Container(
+                      width: double.maxFinite,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.surfaceContainerHighest.withOpacity(0.45),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Scrollbar(
+                        controller: notesScrollCtrl,
+                        thumbVisibility: true,
+                        child: SingleChildScrollView(
+                          controller: notesScrollCtrl,
+                          child: Text(
+                            rel['notes'].toString(),
+                            style: const TextStyle(fontSize: 13, height: 1.45),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (downloading) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(value: progress > 0 ? progress : null),
+                  const SizedBox(height: 4),
+                  Text('正在下载: ${(progress * 100).toStringAsFixed(1)}%'),
+                ],
               ],
-            ],
+            ),
           ),
           actions: [
             if (!downloading)
@@ -614,6 +642,64 @@ class _HomePageState extends State<HomePage> {
       }
     }
     return out.toList();
+  }
+
+  Future<void> _fetchApiCuratedRoutes({required String target, bool append = true}) async {
+    final baseUrl = _cfUrlCtrl.text.trim();
+    final token = _apiTokenCtrl.text.trim();
+    if (!baseUrl.startsWith('http')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先配置有效的 API 地址')));
+      return;
+    }
+    setState(() => _fetchingRoutes = true);
+    try {
+      final data = await _engine.fetchCuratedRoutes(baseUrl, token);
+      final presets = (data['presets'] as List?) ?? [];
+      Map<String, dynamic>? matched;
+      for (final item in presets) {
+        if (item is Map && item['target'] == target) {
+          matched = Map<String, dynamic>.from(item);
+          break;
+        }
+      }
+      if (matched == null && presets.isNotEmpty && presets.first is Map) {
+        matched = Map<String, dynamic>.from(presets.first as Map);
+      }
+      if (matched == null) {
+        throw Exception('API 未返回可用精选路由预设');
+      }
+      final cidrs = ((matched['cidrs'] as List?) ?? []).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      final domains = ((matched['domains'] as List?) ?? []).map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      final cidrCtrl = target == 'whitelist' ? _cidrCtrl : _tunnelCidrCtrl;
+      final domainCtrl = target == 'whitelist' ? _domainCtrl : _tunnelDomainCtrl;
+
+      final mergedCidrs = <String>{};
+      final mergedDomains = <String>{};
+      if (append) {
+        mergedCidrs.addAll(cidrCtrl.text.split(RegExp(r'[,\s]+')).map((e) => e.trim()).where((e) => e.isNotEmpty));
+        mergedDomains.addAll(domainCtrl.text.split(RegExp(r'[,\s]+')).map((e) => e.trim()).where((e) => e.isNotEmpty));
+      }
+      mergedCidrs.addAll(cidrs);
+      mergedDomains.addAll(domains);
+      setState(() {
+        cidrCtrl.text = mergedCidrs.join(', ');
+        domainCtrl.text = mergedDomains.join(', ');
+      });
+      await _saveConfig();
+      final presetName = (matched['name'] ?? target).toString();
+      _addAppLog('API 下发精选路由 [$presetName]: ${cidrs.length} CIDR, ${domains.length} 域名');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已导入「$presetName」：${cidrs.length} 条 CIDR、${domains.length} 个域名')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('API 获取精选路由失败: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _fetchingRoutes = false);
+    }
   }
 
   Future<void> _fetchRemoteCidrs({required bool append, String? overrideUrl}) async {
@@ -1348,6 +1434,10 @@ class _HomePageState extends State<HomePage> {
                         onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true, overrideUrl: 'https://www.cloudflare.com/ips-v6'),
                       ),
                       ActionChip(
+                        label: const Text('API 精选代理段'),
+                        onPressed: _fetchingRoutes ? null : () => _fetchApiCuratedRoutes(target: 'tunnel', append: true),
+                      ),
+                      ActionChip(
                         label: const Text('Telegram CIDR'),
                         onPressed: _fetchingRoutes ? null : () => _fetchRemoteCidrs(append: true, overrideUrl: 'https://core.telegram.org/resources/cidr.txt'),
                       ),
@@ -1407,6 +1497,25 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ],
                 const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _fetchingRoutes ? null : () => _fetchApiCuratedRoutes(target: 'whitelist', append: true),
+                        icon: _fetchingRoutes
+                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.cloud_download, size: 16),
+                        label: const Text('API 拉取精选白名单路由'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: _fetchingRoutes ? null : () => _fetchApiCuratedRoutes(target: 'whitelist', append: false),
+                      child: const Text('覆盖'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 TextField(controller: _cidrCtrl, decoration: const InputDecoration(labelText: '直连白名单 CIDR（始终直连）')),
                 const SizedBox(height: 8),
                 TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '直连白名单域名（始终直连）')),

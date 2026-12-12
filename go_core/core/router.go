@@ -209,7 +209,12 @@ func (r *Router) ShouldTunnelAddr(addr netip.Addr) bool {
 				return true
 			}
 		}
-		return false
+		now := time.Now()
+		r.autoMu.RLock()
+		st := r.autoStates[addr]
+		promoted := st != nil && now.Before(st.promotedUntil)
+		r.autoMu.RUnlock()
+		return promoted
 	case RouteAuto:
 		for _, p := range r.tunnelPrefixes {
 			if p.Contains(addr) {
@@ -244,6 +249,30 @@ func (r *Router) ShouldTunnelDomain(host string) bool {
 		}
 	}
 	return false
+}
+
+func (r *Router) PromoteTunnelAddr(addr netip.Addr, ttl time.Duration, reason string) {
+	if r == nil || !addr.IsValid() {
+		return
+	}
+	if ttl <= 0 {
+		ttl = r.autoPromoteTTL
+	}
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	now := time.Now()
+	r.autoMu.Lock()
+	defer r.autoMu.Unlock()
+	st, ok := r.autoStates[addr]
+	if !ok {
+		st = &autoAddrState{}
+		r.autoStates[addr] = st
+	}
+	st.promotedUntil = now.Add(ttl)
+	if reason != "" {
+		st.reason = reason
+	}
 }
 
 func (r *Router) RecordDirectSuccess(addr netip.Addr, rttMs int64) bool {

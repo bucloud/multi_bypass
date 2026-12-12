@@ -192,6 +192,121 @@ export default {
       });
     }
 
+    // 4. 下发精选白名单/代理路由段配置（优先读取 KV routes_presets_v1，未配置则返回内置精选路由）
+    if (url.pathname === "/api/v1/routes" && request.method === "GET") {
+      const rawCustom = await kv.get("routes_presets_v1");
+      if (rawCustom) {
+        try {
+          const parsed = JSON.parse(rawCustom);
+          if (parsed && Array.isArray(parsed.presets)) {
+            return new Response(JSON.stringify(parsed), {
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "public, max-age=300"
+              }
+            });
+          }
+        } catch (_) {}
+      }
+
+      const defaultRoutes = {
+        updated_at: "2026-12-12T00:00:00Z",
+        presets: [
+          {
+            id: "curated_whitelist",
+            name: "精选直连白名单 (内网/CN常用段+域名)",
+            target: "whitelist",
+            cidrs: [
+              "10.0.0.0/8",
+              "100.64.0.0/10",
+              "127.0.0.0/8",
+              "172.16.0.0/12",
+              "192.168.0.0/16",
+              "223.5.5.5/32",
+              "223.6.6.6/32",
+              "119.29.29.29/32",
+              "114.114.114.114/32",
+              "180.76.76.76/32",
+              "110.242.68.0/24",
+              "36.152.44.0/24",
+              "39.156.66.0/24",
+              "182.61.200.0/24",
+              "111.13.0.0/16",
+              "120.232.0.0/16",
+              "183.2.172.0/24",
+              "183.47.101.0/24",
+              "113.96.0.0/16",
+              "119.147.0.0/16",
+              "101.226.0.0/16",
+              "140.207.0.0/16"
+            ],
+            domains: [
+              "cn",
+              "qq.com",
+              "weixin.qq.com",
+              "wechat.com",
+              "taobao.com",
+              "tmall.com",
+              "alicdn.com",
+              "alipay.com",
+              "jd.com",
+              "360buyimg.com",
+              "baidu.com",
+              "bdstatic.com",
+              "bilibili.com",
+              "hdslb.com",
+              "163.com",
+              "126.com",
+              "douyin.com",
+              "bytedance.com",
+              "xiaohongshu.com",
+              "meituan.com"
+            ]
+          },
+          {
+            id: "curated_tunnel",
+            name: "精选代理路由段 (Cloudflare/Telegram/AI)",
+            target: "tunnel",
+            cidrs: [
+              "1.1.1.0/24",
+              "1.0.0.0/24",
+              "104.16.0.0/12",
+              "172.64.0.0/13",
+              "91.108.4.0/22",
+              "91.108.8.0/22",
+              "91.108.12.0/22",
+              "91.108.16.0/22",
+              "91.108.20.0/22",
+              "91.108.56.0/22",
+              "149.154.160.0/20",
+              "140.82.112.0/20",
+              "192.30.252.0/22",
+              "185.199.108.0/22"
+            ],
+            domains: [
+              "openai.com",
+              "chatgpt.com",
+              "claude.ai",
+              "anthropic.com",
+              "github.com",
+              "githubusercontent.com",
+              "telegram.org",
+              "t.me",
+              "google.com",
+              "googleapis.com",
+              "youtube.com"
+            ]
+          }
+        ]
+      };
+      return new Response(JSON.stringify(defaultRoutes), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=300"
+        }
+      });
+    }
+
     return new Response("Not Found", { status: 404 });
   }
 };

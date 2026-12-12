@@ -141,3 +141,45 @@ func TestManualAndAutoRouter(t *testing.T) {
 }
 
 func netipAddrMust(s string) netip.Addr { a, _ := netip.ParseAddr(s); return a }
+
+func TestManualDomainPromotionAndDNSLearn(t *testing.T) {
+	cfg := WhitelistConfig{
+		RouteMode:     "manual_tunnel",
+		TunnelDomains: []string{"github.com"},
+	}
+	r := NewRouter(cfg)
+	d := NewDNSRewriter(cfg, r, nil, nil)
+	if r.ShouldTunnelAddr(netipAddrMust("20.205.243.166")) {
+		t.Fatal("expected unlearned IP to stay direct before DNS")
+	}
+	// Build a minimal DNS A response for github.com -> 20.205.243.166
+	qname := []byte{6, 'g', 'i', 't', 'h', 'u', 'b', 3, 'c', 'o', 'm', 0}
+	dns := make([]byte, 12+len(qname)+4+16)
+	binary.BigEndian.PutUint16(dns[0:2], 0x5678)
+	binary.BigEndian.PutUint16(dns[2:4], 0x8180)
+	binary.BigEndian.PutUint16(dns[4:6], 1)
+	binary.BigEndian.PutUint16(dns[6:8], 1)
+	copy(dns[12:], qname)
+	qend := 12 + len(qname) + 4
+	binary.BigEndian.PutUint16(dns[12+len(qname):], 1)
+	binary.BigEndian.PutUint16(dns[12+len(qname)+2:], 1)
+	ans := dns[qend:]
+	binary.BigEndian.PutUint16(ans[0:2], 0xC00C)
+	binary.BigEndian.PutUint16(ans[2:4], 1)
+	binary.BigEndian.PutUint16(ans[4:6], 1)
+	binary.BigEndian.PutUint32(ans[6:10], 60)
+	binary.BigEndian.PutUint16(ans[10:12], 4)
+	copy(ans[12:16], net.ParseIP("20.205.243.166").To4())
+
+	pkt := make([]byte, 20+8+len(dns))
+	pkt[0] = 0x45
+	pkt[9] = 17
+	binary.BigEndian.PutUint16(pkt[20:22], 53)
+	binary.BigEndian.PutUint16(pkt[22:24], 54321)
+	copy(pkt[28:], dns)
+
+	d.LearnTunnelDNSResponse(pkt)
+	if !r.ShouldTunnelAddr(netipAddrMust("20.205.243.166")) {
+		t.Fatal("expected learned IP for github.com to tunnel in manual_tunnel")
+	}
+}
