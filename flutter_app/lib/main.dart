@@ -664,8 +664,7 @@ class _HomePageState extends State<HomePage> {
         content: SizedBox(
           width: double.maxFinite,
           child: entries.isEmpty
-              ? const Text('暂无已探测或升级走通道的目标 IP。
-连接并在「自动路由」模式下访问网络后，触发高 RTT 或超时的目标会显示在此处。')
+              ? const Text('暂无已探测或升级走通道的目标 IP。\n连接并在「自动路由」模式下访问网络后，触发高 RTT 或超时的目标会显示在此处。')
               : ListView.separated(
                   shrinkWrap: true,
                   itemCount: entries.length,
