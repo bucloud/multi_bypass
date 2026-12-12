@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23'
+      - name: Install unzip for Flutter SDK
+        run: choco install unzip -y
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.22.0'
