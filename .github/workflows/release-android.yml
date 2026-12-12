@@ -69,7 +69,9 @@ jobs:
           if [ -z "${{ secrets.KEYSTORE_BASE64 }}" ]; then echo "ERROR: KEYSTORE_BASE64 missing"; exit 1; fi
           if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/release-keystore.jks
-            KEY_ALIAS=$(keytool -list -keystore /tmp/release-keystore.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | awk -F': ' '/Alias name:|别名:/{print $2; exit}')
+            KEY_ALIAS=$(keytool -list -v -keystore /tmp/release-keystore.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | awk -F': ' '/Alias name:|别名[:：]/{print $2; exit}' | xargs)
+            if [ -z "$KEY_ALIAS" ]; then KEY_ALIAS=$(keytool -list -keystore /tmp/release-keystore.jks -storepass "${{ secrets.KEYSTORE_PASSWORD }}" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs); fi
+            if [ -z "$KEY_ALIAS" ]; then echo "ERROR: Failed to detect KEY_ALIAS from keystore"; exit 1; fi
             printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=/tmp/release-keystore.jks\n' "${{ secrets.KEYSTORE_PASSWORD }}" "${{ secrets.KEY_PASSWORD }}" "$KEY_ALIAS" > flutter_app/android/key.properties
             python3 scripts/patch_android_signing.py
           fi
