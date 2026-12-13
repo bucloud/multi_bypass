@@ -79,7 +79,7 @@ class MainActivity : FlutterActivity() {
                 for (r in lp.routes) {
                     val dst = r.destination?.toString() ?: continue
                     val gw = r.gateway?.hostAddress ?: "direct"
-                    val rIface = r.interfaceName ?: ifName
+                    val rIface = r.getInterface() ?: ifName
                     val entry = "$dst -> $gw ($rIface)"
                     if (seen.add(entry) && routesArr.length() < 32) {
                         routesArr.put(entry)
