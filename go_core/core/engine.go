@@ -171,6 +171,12 @@ func (e *Engine) handlePacket(pkt []byte) {
 		if len(pkt) < 40 {
 			return
 		}
+		if respPkt, asyncPending, handled := e.dns.HandleUDPPacketAsync(pkt, e.onTunnelRx); handled {
+			if !asyncPending && len(respPkt) > 0 {
+				e.onTunnelRx(respPkt)
+			}
+			return
+		}
 		dstAddr = netip.AddrFrom16([16]byte(pkt[24:40]))
 	default:
 		return

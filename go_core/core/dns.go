@@ -15,7 +15,8 @@ type DNSRewriter struct {
 	router    *Router
 	directDNS    string
 	protect      ProtectFunc
-	tunnelAllDNS bool
+	tunnelAllDNS     bool
+	enableTunnelIPv6 bool
 	stats     *TrafficStats
 }
 
@@ -35,7 +36,8 @@ func NewDNSRewriter(cfg WhitelistConfig, router *Router, protect ProtectFunc, st
 		router:    router,
 		directDNS: direct,
 		protect:   protect,
-		stats:     stats,
+		enableTunnelIPv6: cfg.EnableTunnelIPv6,
+		stats:            stats,
 	}
 }
 
@@ -198,11 +200,90 @@ func ipv4Checksum(hdr []byte) uint16 {
 	return ^uint16(sum)
 }
 
+func buildEmptyDNSResponse(query []byte, qend int) []byte {
+	if qend > len(query) || qend < 12 {
+		return nil
+	}
+	resp := make([]byte, qend)
+	copy(resp, query[:qend])
+	binary.BigEndian.PutUint16(resp[2:4], 0x8180)
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	return resp
+}
+
+func wrapUDPIPv6Response(reqIP []byte, dnsResp []byte) []byte {
+	if len(reqIP) < 48 {
+		return nil
+	}
+	udpLen := 8 + len(dnsResp)
+	out := make([]byte, 40+udpLen)
+	out[0] = 0x60
+	binary.BigEndian.PutUint16(out[4:6], uint16(udpLen))
+	out[6] = 17 // UDP
+	out[7] = 64 // Hop Limit
+	copy(out[8:24], reqIP[24:40])
+	copy(out[24:40], reqIP[8:24])
+	copy(out[40:42], reqIP[42:44])
+	copy(out[42:44], reqIP[40:42])
+	binary.BigEndian.PutUint16(out[44:46], uint16(udpLen))
+	copy(out[48:], dnsResp)
+	binary.BigEndian.PutUint16(out[46:48], ipv6UDPChecksum(out[8:24], out[24:40], out[40:]))
+	return out
+}
+
+func ipv6UDPChecksum(src, dst, udpPkt []byte) uint16 {
+	var sum uint32
+	for i := 0; i < 16; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(src[i : i+2]))
+		sum += uint32(binary.BigEndian.Uint16(dst[i : i+2]))
+	}
+	sum += uint32(len(udpPkt))
+	sum += 17
+	for i := 0; i+1 < len(udpPkt); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(udpPkt[i : i+2]))
+	}
+	if len(udpPkt)%2 == 1 {
+		sum += uint32(udpPkt[len(udpPkt)-1]) << 8
+	}
+	for sum > 0xffff {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	cs := ^uint16(sum)
+	if cs == 0 {
+		cs = 0xffff
+	}
+	return cs
+}
+
+func wrapDNSUDPResponse(reqIP []byte, ipVer int, ihl int, dnsResp []byte) []byte {
+	if ipVer == 6 {
+		return wrapUDPIPv6Response(reqIP, dnsResp)
+	}
+	return wrapUDPIPv4Response(reqIP, ihl, dnsResp)
+}
+
 func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte)) ([]byte, bool, bool) {
-	if len(ipPkt) < 28 || (ipPkt[0]>>4) != 4 || ipPkt[9] != 17 {
+	if len(ipPkt) < 28 {
 		return nil, false, false
 	}
-	ihl := int(ipPkt[0]&0x0f) * 4
+	ipVer := int(ipPkt[0] >> 4)
+	var ihl int
+	switch ipVer {
+	case 4:
+		if ipPkt[9] != 17 {
+			return nil, false, false
+		}
+		ihl = int(ipPkt[0]&0x0f) * 4
+	case 6:
+		if len(ipPkt) < 48 || ipPkt[6] != 17 {
+			return nil, false, false
+		}
+		ihl = 40
+	default:
+		return nil, false, false
+	}
 	if len(ipPkt) < ihl+8+12 {
 		return nil, false, false
 	}
@@ -221,10 +302,19 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			if d.stats != nil {
 				d.stats.IncDNSRewrite()
 			}
-			return wrapUDPIPv4Response(ipPkt, ihl, dnsResp), false, true
+			return wrapDNSUDPResponse(ipPkt, ipVer, ihl, dnsResp), false, true
 		}
 	}
-	if d.router != nil && !d.router.ShouldTunnelDomain(qname) {
+	// 客户端无可用 IPv6 出口时屏蔽 AAAA，避免系统走 IPv6 黑洞或直连卡顿
+	isTunnelDomain := d.router == nil || d.router.ShouldTunnelDomain(qname)
+	if qtype == 28 {
+		if (isTunnelDomain && !d.enableTunnelIPv6) || (!isTunnelDomain && !HasIPv6Connectivity()) {
+			if empty := buildEmptyDNSResponse(dnsPayload, qend); len(empty) > 0 {
+				return wrapDNSUDPResponse(ipPkt, ipVer, ihl, empty), false, true
+			}
+		}
+	}
+	if d.router != nil && !isTunnelDomain {
 		if d.stats != nil {
 			d.stats.IncBypass()
 		}
@@ -236,12 +326,12 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 				respPayload, err = ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
 			}
 			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
-				onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+				onAsyncResp(wrapDNSUDPResponse(reqCopy, ipVer, ihl, respPayload))
 			}
 		}()
 		return nil, true, true
 	}
-	if d.tunnelAllDNS {
+	if d.tunnelAllDNS || ipVer == 6 {
 		reqCopy := append([]byte(nil), ipPkt...)
 		dnsCopy := append([]byte(nil), dnsPayload...)
 		go func() {
@@ -249,7 +339,7 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			if err == nil && len(respPayload) > 0 {
 				d.learnDNSAnswers(respPayload)
 				if onAsyncResp != nil {
-					onAsyncResp(wrapUDPIPv4Response(reqCopy, ihl, respPayload))
+					onAsyncResp(wrapDNSUDPResponse(reqCopy, ipVer, ihl, respPayload))
 				}
 			}
 		}()

@@ -32,6 +32,7 @@ type WhitelistConfig struct {
 	DNSRewrites        map[string]string `json:"dns_rewrites"`
 	DirectDNS          string            `json:"direct_dns"`
 	TunnelDNS          string            `json:"tunnel_dns"`
+	EnableTunnelIPv6   bool              `json:"enable_tunnel_ipv6"`
 }
 
 type autoAddrState struct {

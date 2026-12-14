@@ -110,7 +110,11 @@ func (d *desktopDaemon) Start(req startReq) error {
 	core.ApplyNodePenalty(node.ID, -5)
 
 	tuning := core.GetTuningConfig()
-	tunWrap, err := openDesktopTUN(clientIP, node.ClientIPv6, tuning.MTU, node, req.ExcludedCIDRs)
+	clientV6 := ""
+	if wl.EnableTunnelIPv6 {
+		clientV6 = node.ClientIPv6
+	}
+	tunWrap, err := openDesktopTUN(clientIP, clientV6, tuning.MTU, node, req.ExcludedCIDRs)
 	if err != nil {
 		cancel()
 		mgr.Close()

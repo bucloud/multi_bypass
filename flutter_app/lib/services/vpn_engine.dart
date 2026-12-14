@@ -333,9 +333,14 @@ class VpnEngine {
     Map<String, String> dnsRewrites = const {},
     int forceMode = 0,
     int mtu = 1380,
+    bool enableTunnelIpv6 = false,
     List<String> androidPkgWhitelist = const [],
   }) async {
-    final clientIp = (node['client_ip'] as String?) ?? '10.172.96.2/24';
+    final effectiveNode = Map<String, dynamic>.from(node);
+    if (!enableTunnelIpv6) {
+      effectiveNode.remove('client_ipv6');
+    }
+    final clientIp = (effectiveNode['client_ip'] as String?) ?? '10.172.96.2/24';
     final ipOnly = clientIp.split('/').first;
     final whitelistJson = jsonEncode({
       'route_mode': routeMode,
@@ -347,13 +352,14 @@ class VpnEngine {
       'auto_timeout_count': autoTimeoutCount,
       'auto_promote_ttl_sec': autoPromoteTtlSec,
       'dns_rewrites': dnsRewrites,
+      'enable_tunnel_ipv6': enableTunnelIpv6,
     });
 
     if (isDesktop) {
       await _desktopPost(
         '/start',
         {
-          'node_json': jsonEncode(node),
+          'node_json': jsonEncode(effectiveNode),
           'whitelist_json': whitelistJson,
           'client_ip': ipOnly,
           'excluded_cidrs': whitelistCidrs,
@@ -366,7 +372,7 @@ class VpnEngine {
     }
 
     await _method.invokeMethod('start', {
-      'node_json': jsonEncode(node),
+      'node_json': jsonEncode(effectiveNode),
       'whitelist_json': whitelistJson,
       'client_ip': ipOnly,
       'excluded_cidrs': whitelistCidrs,

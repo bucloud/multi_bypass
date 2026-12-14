@@ -183,6 +183,9 @@ func (d *DirectStack) handleDirectTCP(local net.Conn, dstIPStr, target string) {
 		_ = local.Close()
 	}()
 	dstAddr, _ := netip.ParseAddr(dstIPStr)
+	if dstAddr.Is6() && !HasIPv6Connectivity() {
+		return
+	}
 	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
 	if timeout <= 0 || timeout > 4*time.Second {
 		timeout = 3 * time.Second
@@ -217,6 +220,9 @@ func (d *DirectStack) handleDirectUDP(local net.Conn, dstIPStr, target string) {
 		_ = local.Close()
 	}()
 	dstAddr, _ := netip.ParseAddr(dstIPStr)
+	if dstAddr.Is6() && !HasIPv6Connectivity() {
+		return
+	}
 	remote, err := protectedDialer(3*time.Second, d.protect).DialContext(d.ctx, "udp", target)
 	if err != nil {
 		d.router.RecordDirectFailure(dstAddr, err.Error())

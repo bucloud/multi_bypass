@@ -71,6 +71,7 @@ class _HomePageState extends State<HomePage> {
   int _tabIndex = 0;
   bool _useManualNode = false;
   bool _h2Insecure = false;
+  bool _enableTunnelIpv6 = false;
   String _deviceId = '';
   String _status = 'DISCONNECTED';
   String _detail = '';
@@ -86,7 +87,7 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _autoRouteEntries = [];
   int _pollTick = 0;
   Map<String, dynamic> _netInfo = {};
-  String _appVersion = '0.1.1';
+  String _appVersion = '0.1.2';
   int _appBuild = 1;
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');
@@ -205,6 +206,7 @@ class _HomePageState extends State<HomePage> {
       _dnsRewriteCtrl.text = prefs.getString('dns_rewrites') ?? _dnsRewriteCtrl.text;
       _useManualNode = prefs.getBool('use_manual') ?? false;
       _h2Insecure = prefs.getBool('h2_insecure') ?? false;
+      _enableTunnelIpv6 = prefs.getBool('enable_tunnel_ipv6') ?? false;
       _autoRuleEnabled = prefs.getBool('auto_rule_enabled') ?? false;
       _autoOnCellular = prefs.getBool('auto_on_cellular') ?? true;
       _autoWifiPolicy = prefs.getString('auto_wifi_policy') ?? 'whitelist_bypass';
@@ -260,6 +262,7 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('dns_rewrites', _dnsRewriteCtrl.text.trim());
     await prefs.setBool('use_manual', _useManualNode);
     await prefs.setBool('h2_insecure', _h2Insecure);
+    await prefs.setBool('enable_tunnel_ipv6', _enableTunnelIpv6);
     await prefs.setBool('auto_rule_enabled', _autoRuleEnabled);
     await prefs.setBool('auto_on_cellular', _autoOnCellular);
     await prefs.setString('auto_wifi_policy', _autoWifiPolicy);
@@ -637,6 +640,7 @@ class _HomePageState extends State<HomePage> {
       dnsRewrites: _parseDnsRewrites(),
       forceMode: _forceMode,
       mtu: (tm['mtu'] as int?) ?? 1380,
+      enableTunnelIpv6: _enableTunnelIpv6,
     );
   }
 
@@ -825,6 +829,274 @@ class _HomePageState extends State<HomePage> {
     final s = total % 60;
     if (h > 0) return '${h}h ${m.toString().padLeft(2, '0')}m ${s.toString().padLeft(2, '0')}s';
     return '${m.toString().padLeft(2, '0')}m ${s.toString().padLeft(2, '0')}s';
+  }
+
+  Widget _buildRuleEditorTile({
+    required String title,
+    required TextEditingController controller,
+    required String hint,
+    IconData icon = Icons.list_alt,
+    bool isKeyValue = false,
+  }) {
+    final items = _splitRules(controller.text);
+    final preview = items.isEmpty
+        ? '暂无规则，点击编辑'
+        : '${items.length} 条 · ${items.take(3).join(', ')}${items.length > 3 ? ' ...' : ''}';
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _showRuleListEditorDialog(
+        title: title,
+        controller: controller,
+        hint: hint,
+        isKeyValue: isKeyValue,
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          border: Border.all(color: Theme.of(context).dividerColor),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                  const SizedBox(height: 2),
+                  Text(
+                    preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.edit_note, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showRuleListEditorDialog({
+    required String title,
+    required TextEditingController controller,
+    required String hint,
+    bool isKeyValue = false,
+  }) async {
+    final items = _splitRules(controller.text);
+    final addCtrl = TextEditingController();
+    final searchCtrl = TextEditingController();
+    final batchCtrl = TextEditingController(text: items.join('\n'));
+    var batchMode = false;
+    var query = '';
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final filtered = query.isEmpty
+              ? List<String>.generate(items.length, (i) => items[i])
+              : items.where((e) => e.toLowerCase().contains(query.toLowerCase())).toList();
+
+          void addEntries(String raw) {
+            final incoming = _splitRules(raw);
+            if (incoming.isEmpty) return;
+            setDlgState(() {
+              for (final entry in incoming) {
+                if (!items.contains(entry)) {
+                  items.add(entry);
+                }
+              }
+              addCtrl.clear();
+              batchCtrl.text = items.join('\n');
+            });
+          }
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                Expanded(child: Text(title, style: const TextStyle(fontSize: 16))),
+                TextButton.icon(
+                  onPressed: () {
+                    setDlgState(() {
+                      if (!batchMode) {
+                        batchCtrl.text = items.join('\n');
+                        batchMode = true;
+                      } else {
+                        items
+                          ..clear()
+                          ..addAll(_splitRules(batchCtrl.text).toSet());
+                        batchMode = false;
+                      }
+                    });
+                  },
+                  icon: Icon(batchMode ? Icons.view_list : Icons.text_fields, size: 16),
+                  label: Text(batchMode ? '列表' : '批量文本', style: const TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 520,
+              height: 430,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!batchMode) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: addCtrl,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: isKeyValue ? '添加规则（支持逗号/换行批量）' : '添加规则（支持逗号/换行批量）',
+                              hintText: hint,
+                            ),
+                            onSubmitted: addEntries,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.tonal(
+                          onPressed: () => addEntries(addCtrl.text),
+                          child: const Text('添加'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: searchCtrl,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              prefixIcon: const Icon(Icons.search, size: 18),
+                              hintText: '搜索筛选 (${items.length} 条)...',
+                              suffixIcon: query.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear, size: 16),
+                                      onPressed: () => setDlgState(() {
+                                        searchCtrl.clear();
+                                        query = '';
+                                      }),
+                                    )
+                                  : null,
+                            ),
+                            onChanged: (v) => setDlgState(() => query = v.trim()),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          tooltip: '去重并排序',
+                          icon: const Icon(Icons.sort_by_alpha, size: 20),
+                          onPressed: () => setDlgState(() {
+                            final uniq = items.toSet().toList()..sort();
+                            items
+                              ..clear()
+                              ..addAll(uniq);
+                          }),
+                        ),
+                        IconButton(
+                          tooltip: '清空全部',
+                          icon: const Icon(Icons.delete_sweep_outlined, size: 20),
+                          onPressed: items.isEmpty
+                              ? null
+                              : () => setDlgState(() {
+                                    items.clear();
+                                  }),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Text(
+                                items.isEmpty ? '暂无规则，请在上方输入添加' : '没有匹配 "$query" 的规则',
+                                style: Theme.of(ctx).textTheme.bodySmall,
+                              ),
+                            )
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1),
+                              itemBuilder: (_, idx) {
+                                final entry = filtered[idx];
+                                return ListTile(
+                                  dense: true,
+                                  visualDensity: const VisualDensity(vertical: -3),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                                  title: Text(
+                                    entry,
+                                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                                  ),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    tooltip: '删除',
+                                    onPressed: () => setDlgState(() {
+                                      items.remove(entry);
+                                    }),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ] else ...[
+                    Text(
+                      '每行一条（也可用逗号/空格分隔），保存时会自动去重：',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: TextField(
+                        controller: batchCtrl,
+                        maxLines: null,
+                        expands: true,
+                        textAlignVertical: TextAlignVertical.top,
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                        decoration: InputDecoration(
+                          border: const OutlineInputBorder(),
+                          hintText: hint,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (batchMode) {
+                    items
+                      ..clear()
+                      ..addAll(_splitRules(batchCtrl.text).toSet());
+                  }
+                  Navigator.pop(ctx, true);
+                },
+                child: Text('保存 (${batchMode ? _splitRules(batchCtrl.text).toSet().length : items.length} 条)'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (saved == true && mounted) {
+      setState(() {
+        controller.text = items.join(', ');
+      });
+      await _saveConfig();
+    }
   }
 
   List<String> _splitRules(String raw) =>
@@ -1683,6 +1955,14 @@ class _HomePageState extends State<HomePage> {
                       const SizedBox(width: 8),
                       Expanded(child: TextField(controller: _dialTimeoutCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
                     ]),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('启用隧道 IPv6（需 VPS 配有 IPv6 NAT）', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text('关闭可防止无物理 IPv6 设备在 VPN 下走 IPv6 黑洞或卡顿', style: TextStyle(fontSize: 11)),
+                      value: _enableTunnelIpv6,
+                      onChanged: (v) => setState(() => _enableTunnelIpv6 = v),
+                    ),
                     Align(
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
@@ -1742,21 +2022,18 @@ class _HomePageState extends State<HomePage> {
                 ),
                 if (_routeMode == 'manual_tunnel') ...[
                   const SizedBox(height: 10),
-                  TextField(
+                  _buildRuleEditorTile(
+                    title: '代理路由段 CIDR（走通道）',
                     controller: _tunnelCidrCtrl,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: '代理路由段 CIDR（走通道，逗号或换行分隔）',
-                      hintText: '例如: 1.1.1.0/24, 104.16.0.0/12',
-                    ),
+                    hint: '例如: 1.1.1.0/24, 104.16.0.0/12',
+                    icon: Icons.lan_outlined,
                   ),
                   const SizedBox(height: 8),
-                  TextField(
+                  _buildRuleEditorTile(
+                    title: '代理域名（走通道，支持 github.com 或 *.github.com）',
                     controller: _tunnelDomainCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '代理域名（走通道，支持 github.com 或 *.github.com）',
-                      hintText: '例如: github.com, *.openai.com',
-                    ),
+                    hint: '例如: github.com, *.openai.com',
+                    icon: Icons.public,
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -1891,11 +2168,27 @@ class _HomePageState extends State<HomePage> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    TextField(controller: _cidrCtrl, maxLines: 2, decoration: const InputDecoration(labelText: '直连白名单 CIDR（始终直连）')),
+                    _buildRuleEditorTile(
+                      title: '直连白名单 CIDR（始终直连）',
+                      controller: _cidrCtrl,
+                      hint: '例如: 192.168.0.0/16, 223.5.5.0/24',
+                      icon: Icons.shield_outlined,
+                    ),
                     const SizedBox(height: 8),
-                    TextField(controller: _domainCtrl, decoration: const InputDecoration(labelText: '直连白名单域名（支持 qq.com 或 *.cn）')),
+                    _buildRuleEditorTile(
+                      title: '直连白名单域名（支持 qq.com 或 *.cn）',
+                      controller: _domainCtrl,
+                      hint: '例如: qq.com, *.cn',
+                      icon: Icons.dns_outlined,
+                    ),
                     const SizedBox(height: 8),
-                    TextField(controller: _dnsRewriteCtrl, decoration: const InputDecoration(labelText: 'DNS 改写 (域名=IP，支持 *.ads.com=0.0.0.0)')),
+                    _buildRuleEditorTile(
+                      title: 'DNS 改写 (域名=IP，支持 *.ads.com=0.0.0.0)',
+                      controller: _dnsRewriteCtrl,
+                      hint: '例如: *.ads.com=0.0.0.0',
+                      icon: Icons.find_replace,
+                      isKeyValue: true,
+                    ),
                   ],
                 ),
               ],
