@@ -57,7 +57,7 @@ class _HomePageState extends State<HomePage> {
   final _autoTimeoutCtrl = TextEditingController(text: '2');
   final _autoTtlCtrl = TextEditingController(text: '600');
   bool _fetchingRoutes = false;
-  final _dnsRewriteCtrl = TextEditingController(text: 'ads.example.com=0.0.0.0');
+  final _dnsRewriteCtrl = TextEditingController(text: 'doubleclick.net=127.0.0.1, googlesyndication.com=127.0.0.1, googleadservices.com=127.0.0.1, adservice.google.com=127.0.0.1, pagead2.googlesyndication.com=127.0.0.1, app-measurement.com=127.0.0.1, adnxs.com=127.0.0.1, adsrvr.org=127.0.0.1, criteo.com=127.0.0.1, outbrain.com=127.0.0.1, taboola.com=127.0.0.1, pubmatic.com=127.0.0.1, rubiconproject.com=127.0.0.1, openx.net=127.0.0.1, casalemedia.com=127.0.0.1, scorecardresearch.com=127.0.0.1, ads.twitter.com=127.0.0.1, ads-api.twitter.com=127.0.0.1, an.facebook.com=127.0.0.1, analytics.tiktok.com=127.0.0.1, ads.tiktok.com=127.0.0.1, unityads.unity3d.com=127.0.0.1, applovin.com=127.0.0.1, vungle.com=127.0.0.1, ironsrc.com=127.0.0.1, chartboost.com=127.0.0.1, inmobi.com=127.0.0.1, mopub.com=127.0.0.1, pangolin-sdk-toutiao.com=127.0.0.1, pglstatp-toutiao.com=127.0.0.1, ad.qq.com=127.0.0.1, ads.qq.com=127.0.0.1, e.qq.com=127.0.0.1, gdt.qq.com=127.0.0.1, mi.gdt.qq.com=127.0.0.1, cpro.baidu.com=127.0.0.1, pos.baidu.com=127.0.0.1, mobads.baidu.com=127.0.0.1, als.baidu.com=127.0.0.1, adashx.m.taobao.com=127.0.0.1, atanx.alicdn.com=127.0.0.1, adukwai.com=127.0.0.1, ad.xiaomi.com=127.0.0.1, sdkconfig.ad.xiaomi.com=127.0.0.1, adx.ads.oppomobile.com=127.0.0.1, umeng.com=127.0.0.1');
   final _trustedSsidCtrl = TextEditingController();
   bool _autoRuleEnabled = false;
   bool _autoOnCellular = true;
@@ -87,7 +87,7 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _autoRouteEntries = [];
   int _pollTick = 0;
   Map<String, dynamic> _netInfo = {};
-  String _appVersion = '0.1.2';
+  String _appVersion = '0.1.3';
   int _appBuild = 1;
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');
@@ -203,7 +203,10 @@ class _HomePageState extends State<HomePage> {
       _autoRttCtrl.text = (prefs.getInt('auto_rtt_ms') ?? 200).toString();
       _autoTimeoutCtrl.text = (prefs.getInt('auto_timeout_cnt') ?? 2).toString();
       _autoTtlCtrl.text = (prefs.getInt('auto_promote_ttl') ?? 600).toString();
-      _dnsRewriteCtrl.text = prefs.getString('dns_rewrites') ?? _dnsRewriteCtrl.text;
+      final savedDnsRewrites = prefs.getString('dns_rewrites');
+      if (savedDnsRewrites != null && savedDnsRewrites.trim().isNotEmpty && savedDnsRewrites.trim() != 'ads.example.com=0.0.0.0') {
+        _dnsRewriteCtrl.text = savedDnsRewrites;
+      }
       _useManualNode = prefs.getBool('use_manual') ?? false;
       _h2Insecure = prefs.getBool('h2_insecure') ?? false;
       _enableTunnelIpv6 = prefs.getBool('enable_tunnel_ipv6') ?? false;
@@ -572,9 +575,11 @@ class _HomePageState extends State<HomePage> {
 
   Map<String, String> _parseDnsRewrites() {
     final map = <String, String>{};
-    for (final item in _dnsRewriteCtrl.text.split(',')) {
+    for (final item in _splitRules(_dnsRewriteCtrl.text)) {
       final parts = item.split('=');
-      if (parts.length == 2) map[parts[0].trim()] = parts[1].trim();
+      if (parts.length == 2 && parts[0].trim().isNotEmpty && parts[1].trim().isNotEmpty) {
+        map[parts[0].trim()] = parts[1].trim();
+      }
     }
     return map;
   }

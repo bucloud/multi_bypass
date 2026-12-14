@@ -58,13 +58,11 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 		e.Close()
 		return nil, err
 	}
-	if r.Mode() == RouteManualTunnel || r.Mode() == RouteAuto {
-		ds, dErr := StartDirectStack(ctx, r, mgr, stats, protect, e.onTunnelRx)
-		if dErr != nil {
-			Logf("[route] DirectStack 启动失败，降级仅用主通道: %v", dErr)
-		} else {
-			e.direct = ds
-		}
+	ds, dErr := StartDirectStack(ctx, r, mgr, stats, protect, e.onTunnelRx)
+	if dErr != nil {
+		Logf("[route] DirectStack 启动失败，降级仅用主通道: %v", dErr)
+	} else {
+		e.direct = ds
 	}
 	return e, nil
 }
@@ -191,7 +189,9 @@ func (e *Engine) handlePacket(pkt []byte) {
 	}
 	if e.router.Mode() == RouteBypassWhitelist {
 		if e.router.ShouldBypassAddr(dstAddr) {
-			if e.stats != nil {
+			if e.direct != nil {
+				e.direct.PushPacket(pkt)
+			} else if e.stats != nil {
 				e.stats.IncBypass()
 			}
 			return

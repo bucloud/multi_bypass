@@ -305,6 +305,14 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			return wrapDNSUDPResponse(ipPkt, ipVer, ihl, dnsResp), false, true
 		}
 	}
+	// 命中 DNS 改写时同时屏蔽 AAAA，防止广告/屏蔽域名通过 IPv6 绕过改写
+	if qtype == 28 {
+		if _, ok := d.matchRewrite(qname); ok {
+			if empty := buildEmptyDNSResponse(dnsPayload, qend); len(empty) > 0 {
+				return wrapDNSUDPResponse(ipPkt, ipVer, ihl, empty), false, true
+			}
+		}
+	}
 	// 客户端无可用 IPv6 出口时屏蔽 AAAA，避免系统走 IPv6 黑洞或直连卡顿
 	isTunnelDomain := d.router == nil || d.router.ShouldTunnelDomain(qname)
 	if qtype == 28 {
