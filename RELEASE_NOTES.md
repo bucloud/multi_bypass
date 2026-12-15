@@ -5,7 +5,8 @@
   - 新增 `-zone`（支持逗号分隔多个 Zone，如 `a.com,b.com`，或环境变量 `CF_ZONES`）、`-name`（单个子域名前缀，如 `hk1`，或环境变量 `CF_NAME`）以及 `-cf-token`（或 `CF_API_TOKEN` / `CF_Token`）。
   - 启动及后台巡检自动探测本机公网 IPv4 与 IPv6（亦支持 `-ipv4` / `-ipv6` 或 `CF_IPV4` / `CF_IPV6` 手动覆盖），并向 Cloudflare 各 Zone 同时注册/更新 `<name>.<zone>` 的 `A` 和 `AAAA` 记录（`proxied: false`）。
   - 自动通过 Cloudflare DNS-01 申请覆盖所有 `<name>.<zone>`（及 `-domain`）的多域名 SAN 证书，无需占用 80 端口；内置后台 goroutine 每小时巡检并在过期前 30 天内自动续签，通过 `atomic.Pointer` + `GetCertificate` 原子热加载，**全程不断线、无需重启服务**。
-  - `install_vps.sh` 同步支持 `--zone`、`--name`、`--cf-token` 参数。
+  - `install_vps.sh` 同步支持 `--zone`、`--name`、`--cf-token`、`--ipv4`、`--ipv6` 参数。
+- **「按网络自动启停 VPN」开关移至状态页顶部**：将原配置页的按网络自动启停总开关直接移至主页连接状态卡片上方，切换后立即保存并生效；配置页保留对应 4G/5G 与 Wi-Fi 策略规则编辑。
 
 ---
 

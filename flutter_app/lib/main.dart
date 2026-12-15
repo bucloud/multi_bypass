@@ -1154,6 +1154,24 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         Card(
+          child: SwitchListTile(
+            secondary: const Icon(Icons.wifi_tethering),
+            title: const Text('按网络自动启停 VPN', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text(
+              _autoRuleEnabled
+                  ? '已开启 · ${_autoOnCellular ? '4G/5G 自动开启' : '仅 Wi-Fi 策略'}（规则在配置页调整）'
+                  : '已关闭 · 开启后按 Wi-Fi / 4G/5G 自动启停',
+              style: const TextStyle(fontSize: 12),
+            ),
+            value: _autoRuleEnabled,
+            onChanged: (v) async {
+              setState(() => _autoRuleEnabled = v);
+              await _saveConfig();
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -2209,16 +2227,21 @@ class _HomePageState extends State<HomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.wifi_tethering),
-                  title: const Text('按网络自动启停 VPN', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('需先手动连接过一次节点'),
-                  value: _autoRuleEnabled,
-                  onChanged: (v) => setState(() => _autoRuleEnabled = v),
+                Row(
+                  children: [
+                    const Icon(Icons.wifi_tethering, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('网络自动化规则', style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                    Text(
+                      _autoRuleEnabled ? '已在状态页开启' : '未开启（在状态页切换）',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                 ),
-                if (_autoRuleEnabled) ...[
-                  const Divider(),
+                const Divider(),
+                ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('4G/5G 自动开启'),
