@@ -69,6 +69,8 @@ class _HomePageState extends State<HomePage> {
   bool? _apiHealthOk;
 
   int _tabIndex = 0;
+  String _debugFilter = 'all';
+  final _debugSearchCtrl = TextEditingController();
   bool _useManualNode = false;
   bool _h2Insecure = false;
   bool _enableTunnelIpv6 = false;
@@ -158,7 +160,7 @@ class _HomePageState extends State<HomePage> {
           });
         }
       }
-      if (_tabIndex == 2) {
+      if (_tabIndex == 3) {
         final logs = await _engine.getCoreLogs();
         if (mounted) setState(() => _coreLogs = logs);
       }
@@ -1191,10 +1193,67 @@ class _HomePageState extends State<HomePage> {
                       ),
                   ],
                 ),
+                const SizedBox(height: 10),
+                if (!_useManualNode) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField(
+                          value: _selectedNode,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: '目标节点',
+                            isDense: true,
+                          ),
+                          items: _nodes.map((n) => DropdownMenuItem(
+                            value: n,
+                            child: Text(
+                              '${n['name'] ?? n['id']} [P:${n['priority'] ?? 100} W:${n['weight'] ?? 100}]',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          )).toList(),
+                          onChanged: (v) async {
+                            setState(() {
+                              _selectedNode = v as Map?;
+                              if (v != null) {
+                                _nodePriorityCtrl.text = '${v['priority'] ?? 100}';
+                                _nodeWeightCtrl.text = '${v['weight'] ?? 100}';
+                              }
+                            });
+                            await _saveConfig();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: '刷新节点列表',
+                        icon: const Icon(Icons.refresh),
+                        onPressed: _loadNodes,
+                      ),
+                    ],
+                  ),
+                ] else
+                  Text('目标节点: 手动节点 (${node?['id'] ?? 'manual'})', style: const TextStyle(fontWeight: FontWeight.w500)),
                 const SizedBox(height: 8),
-                Text('目标节点: ${_stats['node_name'] ?? node?['name'] ?? '未选择'} (${_stats['node_id'] ?? node?['id'] ?? '-'})'),
-                Text('当前通道: ${_stats['active_mode'] ?? '-'}'),
-                Text('活跃端点: ${_stats['active_endpoint'] ?? (_detail.isNotEmpty ? _detail : '-')}'),
+                DropdownButtonFormField<int>(
+                  value: _forceMode,
+                  decoration: const InputDecoration(
+                    labelText: '通道加速模式',
+                    isDense: true,
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('自动优选 (WG / WSS / Pure)')),
+                    DropdownMenuItem(value: 1, child: Text('强制 WireGuard')),
+                    DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS')),
+                    DropdownMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)')),
+                  ],
+                  onChanged: (v) async {
+                    setState(() => _forceMode = v ?? 0);
+                    await _saveConfig();
+                  },
+                ),
+                const SizedBox(height: 10),
+                Text('当前通道: ${_stats['active_mode'] ?? '-'}  ·  端点: ${_stats['active_endpoint'] ?? (_detail.isNotEmpty ? _detail : '-')}'),
                 Text('内网 IP: ${_stats['client_ip'] ?? node?['client_ip'] ?? '-'}  ·  延迟: ${_stats['rtt_ms'] != null && _stats['rtt_ms'] >= 0 ? '${_stats['rtt_ms']} ms' : (_testResult != null ? 'WG:${_testResult!['wg_rtt_ms']}ms / WSS:${_testResult!['h2_rtt_ms']}ms' : '-')}'),
                 if (node != null)
                   Text('节点调度: 优先级 ${node['priority'] ?? 100} | 权重 ${node['weight'] ?? 100} | 惩罚 ${node['penalty'] ?? 0}',
@@ -1377,7 +1436,7 @@ class _HomePageState extends State<HomePage> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text('当前网络与路由列表', style: Theme.of(context).textTheme.titleMedium),
+                    Text('当前物理网络状态', style: Theme.of(context).textTheme.titleMedium),
                     IconButton(
                       icon: const Icon(Icons.refresh, size: 20),
                       onPressed: () async {
@@ -1427,98 +1486,6 @@ class _HomePageState extends State<HomePage> {
                         ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 6),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: const Text('生效路由列表详情', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                  subtitle: Text(
-                    '代理 ${tunCidrs.length + tunDomains.length} 项 · 白名单 ${wlCidrs.length + wlDomains.length} 项 · 系统路由 ${sysRoutes.length} 条',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  children: [
-                    if (tunCidrs.isNotEmpty || tunDomains.isNotEmpty) ...[
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('代理走通道规则:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.blue)),
-                      ),
-                      const SizedBox(height: 4),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            ...tunCidrs.take(24).map((c) => Chip(visualDensity: VisualDensity.compact, label: Text(c, style: const TextStyle(fontSize: 11)))),
-                            ...tunDomains.take(24).map((d) => Chip(visualDensity: VisualDensity.compact, label: Text(d, style: const TextStyle(fontSize: 11)))),
-                            if (tunCidrs.length + tunDomains.length > 48)
-                              Text('... 其余 ${tunCidrs.length + tunDomains.length - 48} 项', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    if (_routeMode == 'auto_route' && _autoRouteEntries.isNotEmpty) ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('自动路由实时探测列表:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange)),
-                          TextButton(
-                            onPressed: _showAutoRouteDialog,
-                            child: const Text('查看全部', style: TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
-                      ..._autoRouteEntries.take(8).map((e) {
-                        final promoted = e['promoted'] == true;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
-                          child: Text(
-                            promoted
-                                ? '• ${e['ip']} [走通道] ${e['reason']} (剩余 ${e['expires_in_sec']}s)'
-                                : '• ${e['ip']} [直连] RTT ${e['last_rtt_ms']}ms · 失败 ${e['fail_count']}次',
-                            style: TextStyle(fontSize: 11, color: promoted ? Colors.orange.shade800 : Colors.green.shade700),
-                          ),
-                        );
-                      }),
-                      const SizedBox(height: 8),
-                    ],
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('直连白名单规则:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green)),
-                    ),
-                    const SizedBox(height: 4),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          ...wlCidrs.take(20).map((c) => Chip(visualDensity: VisualDensity.compact, label: Text(c, style: const TextStyle(fontSize: 11)))),
-                          ...wlDomains.take(20).map((d) => Chip(visualDensity: VisualDensity.compact, label: Text(d, style: const TextStyle(fontSize: 11)))),
-                          if (wlCidrs.length + wlDomains.length > 40)
-                            Text('... 其余 ${wlCidrs.length + wlDomains.length - 40} 项', style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text('系统路由表:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                    ),
-                    const SizedBox(height: 2),
-                    if (sysRoutes.isEmpty)
-                      const Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text('• 暂无系统路由数据（可点击右上角刷新，iOS 受沙盒限制不可读取）',
-                            style: TextStyle(fontSize: 11, color: Colors.grey)),
-                      )
-                    else
-                      ...sysRoutes.take(24).map((r) => Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text('• $r', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.grey)),
-                          )),
-                  ],
                 ),
                 if (_netInfo['interfaces'] is List && (_netInfo['interfaces'] as List).isNotEmpty)
                   ExpansionTile(
@@ -1744,272 +1711,21 @@ class _HomePageState extends State<HomePage> {
   }
 
   // 2. 配置页（按模块分组，减少平铺杂乱）
-  Widget _buildConfigPage() {
-    final wlCidrCount = _splitRules(_cidrCtrl.text).length;
-    final wlDomainCount = _splitRules(_domainCtrl.text).length;
+  // 2. 路由管理页（路由配置 + 实时路由与系统路由表展示）
+  Widget _buildRoutesPage() {
+    final wlCidrs = _splitRules(_cidrCtrl.text);
+    final wlDomains = _splitRules(_domainCtrl.text);
+    final tunCidrs = _splitRules(_tunnelCidrCtrl.text);
+    final tunDomains = _splitRules(_tunnelDomainCtrl.text);
     final dnsCount = _parseDnsRewrites().length;
+    final wlCidrCount = wlCidrs.length;
+    final wlDomainCount = wlDomains.length;
+    final sysRoutes = (_netInfo['routes'] is List) ? (_netInfo['routes'] as List) : const [];
+    final promotedAuto = _autoRouteEntries.where((e) => e['promoted'] == true).toList();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // 模块一：节点与连接通道
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.dns_outlined, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text('节点与连接通道', style: Theme.of(context).textTheme.titleMedium)),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('手动', style: TextStyle(fontSize: 12)),
-                        Switch(
-                          value: _useManualNode,
-                          onChanged: (v) => setState(() => _useManualNode = v),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const Divider(),
-                if (!_useManualNode) ...[
-                  if (_isSealedApi) ...[
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.55),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Icon(
-                                _apiHealthOk == true ? Icons.check_circle : (_apiHealthOk == false ? Icons.error : Icons.lock),
-                                size: 16,
-                                color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.orange),
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(child: Text('加密分享配置 · $_apiHealthText', style: const TextStyle(fontSize: 13))),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text('有效期至: ${_fmtEpoch(_sealedApiExp)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              OutlinedButton.icon(
-                                onPressed: _loadNodes,
-                                icon: const Icon(Icons.refresh, size: 16),
-                                label: const Text('检测'),
-                              ),
-                              const SizedBox(width: 8),
-                              TextButton.icon(
-                                onPressed: _clearSealedApiConfig,
-                                icon: const Icon(Icons.delete_outline, size: 16),
-                                label: const Text('清除密文'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                  ] else ...[
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      initiallyExpanded: _nodes.isEmpty,
-                      title: const Text('API 节点源配置', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                      subtitle: Text(
-                        '状态: $_apiHealthText',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.grey),
-                        ),
-                      ),
-                      children: [
-                        TextField(
-                          controller: _cfUrlCtrl,
-                          decoration: InputDecoration(
-                            labelText: 'API 地址',
-                            suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes, tooltip: '拉取节点'),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API Token')),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _showExportShareDialog,
-                                icon: const Icon(Icons.share, size: 16),
-                                label: const Text('生成加密分享'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _showImportShareDialog,
-                                icon: const Icon(Icons.key, size: 16),
-                                label: const Text('导入分享密文'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                      ],
-                    ),
-                  ],
-                  DropdownButtonFormField(
-                    value: _selectedNode,
-                    decoration: const InputDecoration(labelText: '选择节点'),
-                    items: _nodes.map((n) => DropdownMenuItem(
-                      value: n,
-                      child: Text('${n['name'] ?? n['id']} [P:${n['priority'] ?? 100} W:${n['weight'] ?? 100} 罚:${n['penalty'] ?? 0}]'),
-                    )).toList(),
-                    onChanged: (v) => setState(() {
-                      _selectedNode = v as Map?;
-                      if (v != null) {
-                        _nodePriorityCtrl.text = '${v['priority'] ?? 100}';
-                        _nodeWeightCtrl.text = '${v['weight'] ?? 100}';
-                      }
-                    }),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '优先级'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '权重'))),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () async {
-                          await _engine.resetPenalties();
-                          await _loadNodes();
-                        },
-                        child: const Text('清零惩罚'),
-                      ),
-                    ],
-                  ),
-                ] else ...[
-                  TextField(controller: _manualWgEndpointCtrl, decoration: const InputDecoration(labelText: 'WG 端点（逗号分隔）')),
-                  const SizedBox(height: 8),
-                  TextField(controller: _manualWgPubkeyCtrl, decoration: const InputDecoration(labelText: '服务端公钥')),
-                  const SizedBox(height: 8),
-                  TextField(controller: _manualClientPrivCtrl, decoration: const InputDecoration(labelText: '客户端私钥')),
-                ],
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int>(
-                  value: _forceMode,
-                  decoration: const InputDecoration(labelText: '通道加速模式'),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('自动优选')),
-                    DropdownMenuItem(value: 1, child: Text('强制 WireGuard')),
-                    DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS')),
-                    DropdownMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)')),
-                  ],
-                  onChanged: (v) => setState(() => _forceMode = v ?? 0),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.45),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    _forceMode == 0
-                        ? '自动优选：并发测速直连 WG、WG-over-WSS 与纯代理 (H3/H2/WSS)，综合延迟与协议完整性自动选择最优通道。'
-                        : _forceMode == 1
-                            ? '优点：无双重封装，UDP 畅通节点速度最快、延迟最低；缺点：UDP 受限网络易丢包或不可用。'
-                            : _forceMode == 2
-                                ? '优点：多链 WSS 承载 WG，抗阻断最强且兼容内层 UDP；缺点：有轻微双层封装开销。'
-                                : '优点：去 WG 封装，自动探测 H3/H2/WSS 择优，TCP 吞吐最高；缺点：仅支持 TCP（含本地 DNS）。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: const Text('兜底代理与 TLS 覆盖', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                  subtitle: Text(
-                    _h2OverrideCtrl.text.isEmpty && !_h2Insecure ? '使用节点默认配置' : '已启用自定义覆盖',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  children: [
-                    TextField(controller: _h2OverrideCtrl, decoration: const InputDecoration(labelText: '兜底代理地址（留空用默认）')),
-                    const SizedBox(height: 8),
-                    TextField(controller: _h2TokenOverrideCtrl, decoration: const InputDecoration(labelText: '兜底 Token（留空用默认）')),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('跳过 TLS 证书校验'),
-                      subtitle: const Text('IP 直连或自签证书时开启'),
-                      value: _h2Insecure,
-                      onChanged: (v) => setState(() => _h2Insecure = v),
-                    ),
-                  ],
-                ),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: const Text('内核高级参数', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                  subtitle: Text('MTU=${_mtuCtrl.text} · WSS=${_wssConnsCtrl.text} · 队列=${_txQueueCtrl.text} · 缓冲=${_wsBufKbCtrl.text}KB',
-                      style: const TextStyle(fontSize: 12)),
-                  children: [
-                    Row(children: [
-                      Expanded(child: TextField(controller: _mtuCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: _keepaliveCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Keepalive (秒)'))),
-                    ]),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(child: TextField(controller: _wssConnsCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发数'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: _txQueueCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列'))),
-                    ]),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(child: TextField(controller: _wsBufKbCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 缓冲 (KB)'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: _dialTimeoutCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
-                    ]),
-                    const SizedBox(height: 6),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('启用隧道 IPv6（需 VPS 配有 IPv6 NAT）', style: TextStyle(fontSize: 13)),
-                      subtitle: const Text('关闭可防止无物理 IPv6 设备在 VPN 下走 IPv6 黑洞或卡顿', style: TextStyle(fontSize: 11)),
-                      value: _enableTunnelIpv6,
-                      onChanged: (v) => setState(() => _enableTunnelIpv6 = v),
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton.icon(
-                        onPressed: () => setState(() {
-                          _mtuCtrl.text = '1380';
-                          _keepaliveCtrl.text = '25';
-                          _wssConnsCtrl.text = '4';
-                          _txQueueCtrl.text = '4096';
-                          _wsBufKbCtrl.text = '128';
-                          _dialTimeoutCtrl.text = '6';
-                        }),
-                        icon: const Icon(Icons.restore),
-                        label: const Text('恢复默认最优参数'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // 模块二：路由与分流规则
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -2218,6 +1934,355 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.route, size: 20),
+                        const SizedBox(width: 8),
+                        Text('生效路由与系统路由表', style: Theme.of(context).textTheme.titleMedium),
+                      ],
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, size: 20),
+                      tooltip: '刷新系统路由与自动路由状态',
+                      onPressed: () async {
+                        await _refreshNetworkInfo();
+                        if (_routeMode == 'auto_route') {
+                          final ar = await _engine.getAutoRouteStatus();
+                          final rawList = (ar['entries'] as List?) ?? [];
+                          if (mounted) {
+                            setState(() {
+                              _autoRouteEntries = rawList.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+                            });
+                          }
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const Divider(),
+                Text(
+                  '当前策略: ${_routeModeLabel(_routeMode)} · 代理 ${tunCidrs.length + tunDomains.length} 项 · 白名单 ${wlCidrCount + wlDomainCount} 项 · 系统路由 ${sysRoutes.length} 条',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                if (_routeMode == 'auto_route')
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '自动升级走通道 IP: ${promotedAuto.length} 个（共探测 ${_autoRouteEntries.length} 个）',
+                      style: const TextStyle(fontSize: 12, color: Colors.orange),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                if (tunCidrs.isNotEmpty || tunDomains.isNotEmpty) ...[
+                  const Text('代理走通道规则:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.blue)),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      ...tunCidrs.take(24).map((c) => Chip(visualDensity: VisualDensity.compact, label: Text(c, style: const TextStyle(fontSize: 11)))),
+                      ...tunDomains.take(24).map((d) => Chip(visualDensity: VisualDensity.compact, label: Text(d, style: const TextStyle(fontSize: 11)))),
+                      if (tunCidrs.length + tunDomains.length > 48)
+                        Text('... 其余 ${tunCidrs.length + tunDomains.length - 48} 项', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (_routeMode == 'auto_route' && _autoRouteEntries.isNotEmpty) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('自动路由实时探测列表:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.orange)),
+                      TextButton(onPressed: _showAutoRouteDialog, child: const Text('查看全部', style: TextStyle(fontSize: 12))),
+                    ],
+                  ),
+                  ..._autoRouteEntries.take(8).map((e) {
+                    final promoted = e['promoted'] == true;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(
+                        promoted
+                            ? '• ${e['ip']} [走通道] ${e['reason']} (剩余 ${e['expires_in_sec']}s)'
+                            : '• ${e['ip']} [直连] RTT ${e['last_rtt_ms']}ms · 失败 ${e['fail_count']}次',
+                        style: TextStyle(fontSize: 11, color: promoted ? Colors.orange.shade800 : Colors.green.shade700),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 10),
+                ],
+                const Text('直连白名单规则:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green)),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ...wlCidrs.take(20).map((c) => Chip(visualDensity: VisualDensity.compact, label: Text(c, style: const TextStyle(fontSize: 11)))),
+                    ...wlDomains.take(20).map((d) => Chip(visualDensity: VisualDensity.compact, label: Text(d, style: const TextStyle(fontSize: 11)))),
+                    if (wlCidrs.length + wlDomains.length > 40)
+                      Text('... 其余 ${wlCidrs.length + wlDomains.length - 40} 项', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('系统路由表 (${sysRoutes.length} 条)', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                  children: sysRoutes.isEmpty
+                      ? const [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text('• 暂无系统路由数据（可点击右上角刷新，iOS 受沙盒限制不可读取）',
+                                style: TextStyle(fontSize: 11, color: Colors.grey)),
+                          ),
+                        ]
+                      : sysRoutes
+                          .take(40)
+                          .map((r) => Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text('• $r', style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.grey)),
+                              ))
+                          .toList(),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: _saveConfig,
+          icon: const Icon(Icons.save),
+          label: const Text('保存路由配置'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConfigPage() {
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // 模块一：节点与连接通道
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.dns_outlined, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('API 源与高级参数', style: Theme.of(context).textTheme.titleMedium)),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('手动', style: TextStyle(fontSize: 12)),
+                        Switch(
+                          value: _useManualNode,
+                          onChanged: (v) => setState(() => _useManualNode = v),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const Divider(),
+                if (!_useManualNode) ...[
+                  if (_isSealedApi) ...[
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.55),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                _apiHealthOk == true ? Icons.check_circle : (_apiHealthOk == false ? Icons.error : Icons.lock),
+                                size: 16,
+                                color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.orange),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(child: Text('加密分享配置 · $_apiHealthText', style: const TextStyle(fontSize: 13))),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text('有效期至: ${_fmtEpoch(_sealedApiExp)}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: _loadNodes,
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: const Text('检测'),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton.icon(
+                                onPressed: _clearSealedApiConfig,
+                                icon: const Icon(Icons.delete_outline, size: 16),
+                                label: const Text('清除密文'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ] else ...[
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      initiallyExpanded: _nodes.isEmpty,
+                      title: const Text('API 节点源配置', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                      subtitle: Text(
+                        '状态: $_apiHealthText',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _apiHealthOk == true ? Colors.green : (_apiHealthOk == false ? Colors.red : Colors.grey),
+                        ),
+                      ),
+                      children: [
+                        TextField(
+                          controller: _cfUrlCtrl,
+                          decoration: InputDecoration(
+                            labelText: 'API 地址',
+                            suffixIcon: IconButton(icon: const Icon(Icons.refresh), onPressed: _loadNodes, tooltip: '拉取节点'),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(controller: _apiTokenCtrl, decoration: const InputDecoration(labelText: 'API Token')),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _showExportShareDialog,
+                                icon: const Icon(Icons.share, size: 16),
+                                label: const Text('生成加密分享'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _showImportShareDialog,
+                                icon: const Icon(Icons.key, size: 16),
+                                label: const Text('导入分享密文'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    ),
+                  ],
+
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '优先级'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '权重'))),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () async {
+                          await _engine.resetPenalties();
+                          await _loadNodes();
+                        },
+                        child: const Text('清零惩罚'),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  TextField(controller: _manualWgEndpointCtrl, decoration: const InputDecoration(labelText: 'WG 端点（逗号分隔）')),
+                  const SizedBox(height: 8),
+                  TextField(controller: _manualWgPubkeyCtrl, decoration: const InputDecoration(labelText: '服务端公钥')),
+                  const SizedBox(height: 8),
+                  TextField(controller: _manualClientPrivCtrl, decoration: const InputDecoration(labelText: '客户端私钥')),
+                ],
+
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('兜底代理与 TLS 覆盖', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                  subtitle: Text(
+                    _h2OverrideCtrl.text.isEmpty && !_h2Insecure ? '使用节点默认配置' : '已启用自定义覆盖',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  children: [
+                    TextField(controller: _h2OverrideCtrl, decoration: const InputDecoration(labelText: '兜底代理地址（留空用默认）')),
+                    const SizedBox(height: 8),
+                    TextField(controller: _h2TokenOverrideCtrl, decoration: const InputDecoration(labelText: '兜底 Token（留空用默认）')),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('跳过 TLS 证书校验'),
+                      subtitle: const Text('IP 直连或自签证书时开启'),
+                      value: _h2Insecure,
+                      onChanged: (v) => setState(() => _h2Insecure = v),
+                    ),
+                  ],
+                ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('内核高级参数', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                  subtitle: Text('MTU=${_mtuCtrl.text} · WSS=${_wssConnsCtrl.text} · 队列=${_txQueueCtrl.text} · 缓冲=${_wsBufKbCtrl.text}KB',
+                      style: const TextStyle(fontSize: 12)),
+                  children: [
+                    Row(children: [
+                      Expanded(child: TextField(controller: _mtuCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'MTU'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: _keepaliveCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Keepalive (秒)'))),
+                    ]),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(child: TextField(controller: _wssConnsCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WSS 并发数'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: _txQueueCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '发送队列'))),
+                    ]),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(child: TextField(controller: _wsBufKbCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'WS 缓冲 (KB)'))),
+                      const SizedBox(width: 8),
+                      Expanded(child: TextField(controller: _dialTimeoutCtrl, onChanged: (_) => setState(() {}), keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '握手超时 (秒)'))),
+                    ]),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('启用隧道 IPv6（需 VPS 配有 IPv6 NAT）', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text('关闭可防止无物理 IPv6 设备在 VPN 下走 IPv6 黑洞或卡顿', style: TextStyle(fontSize: 11)),
+                      value: _enableTunnelIpv6,
+                      onChanged: (v) => setState(() => _enableTunnelIpv6 = v),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() {
+                          _mtuCtrl.text = '1380';
+                          _keepaliveCtrl.text = '25';
+                          _wssConnsCtrl.text = '4';
+                          _txQueueCtrl.text = '4096';
+                          _wsBufKbCtrl.text = '128';
+                          _dialTimeoutCtrl.text = '6';
+                        }),
+                        icon: const Icon(Icons.restore),
+                        label: const Text('恢复默认最优参数'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
         const SizedBox(height: 12),
 
         // 模块三：网络自动化
@@ -2311,25 +2376,106 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // 3. Debug 页
+  // 4. Debug 页（支持按服务筛选与关键词搜索）
   Widget _buildDebugPage() {
-    final fullLog = '=== Flutter 应用日志 ===\n${_appLogs.join('\n')}\n\n=== Go 内核与 WireGuard 日志 ===\n$_coreLogs';
+    final appLines = _appLogs.map((l) => '[app] $l').toList();
+    final coreLines = _coreLogs.split('\n').where((l) => l.trim().isNotEmpty).toList();
+    final allLines = <String>[...appLines, ...coreLines];
+
+    bool matchService(String line) {
+      final low = line.toLowerCase();
+      switch (_debugFilter) {
+        case 'app':
+          return low.startsWith('[app]');
+        case 'wg':
+          return low.contains('[wg]') || low.contains('wireguard');
+        case 'wss':
+          return low.contains('[wss]') || low.contains('[probe]') || low.contains('h2');
+        case 'pure':
+          return low.contains('[pure]');
+        case 'route':
+          return low.contains('[route]') || low.contains('[auto-route]') || low.contains('[dns]') || low.contains('directstack');
+        case 'test':
+          return low.contains('[test]') || low.contains('测速');
+        default:
+          return true;
+      }
+    }
+
+    final q = _debugSearchCtrl.text.trim().toLowerCase();
+    final filtered = allLines.where((line) {
+      if (!matchService(line)) return false;
+      if (q.isNotEmpty && !line.toLowerCase().contains(q)) return false;
+      return true;
+    }).toList();
+    final displayText = filtered.isEmpty ? '（当前筛选条件下暂无日志）' : filtered.join('\n');
+
+    const filters = [
+      ('all', '全部'),
+      ('app', 'App'),
+      ('wg', 'WG'),
+      ('wss', 'WSS/H2'),
+      ('pure', 'Pure'),
+      ('route', '路由/DNS'),
+      ('test', '测速'),
+    ];
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: filters.map((item) {
+                final selected = _debugFilter == item.$1;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(item.$2, style: const TextStyle(fontSize: 12)),
+                    selected: selected,
+                    onSelected: (_) => setState(() => _debugFilter = item.$1),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: Row(
             children: [
-              OutlinedButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: fullLog));
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已复制全部日志')));
-                },
-                icon: const Icon(Icons.copy),
-                label: const Text('复制日志'),
+              Expanded(
+                child: TextField(
+                  controller: _debugSearchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    hintText: '搜索日志 (${filtered.length}/${allLines.length} 行)...',
+                    suffixIcon: q.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () => setState(() => _debugSearchCtrl.clear()),
+                          )
+                        : null,
+                  ),
+                ),
               ),
               const SizedBox(width: 8),
               OutlinedButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: displayText));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('已复制 ${filtered.length} 条日志')),
+                  );
+                },
+                icon: const Icon(Icons.copy, size: 16),
+                label: const Text('复制'),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: '清空日志',
                 onPressed: () async {
                   await _engine.clearCoreLogs();
                   setState(() {
@@ -2338,16 +2484,16 @@ class _HomePageState extends State<HomePage> {
                   });
                 },
                 icon: const Icon(Icons.delete_outline),
-                label: const Text('清空'),
               ),
             ],
           ),
         ),
+        const Divider(height: 1),
         Expanded(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(12),
             child: SelectableText(
-              fullLog,
+              displayText,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
           ),
@@ -2366,7 +2512,7 @@ class _HomePageState extends State<HomePage> {
             constraints: const BoxConstraints(maxWidth: 920),
             child: IndexedStack(
               index: _tabIndex,
-              children: [_buildStatusPage(), _buildConfigPage(), _buildDebugPage()],
+              children: [_buildStatusPage(), _buildRoutesPage(), _buildConfigPage(), _buildDebugPage()],
             ),
           ),
         );
@@ -2381,6 +2527,7 @@ class _HomePageState extends State<HomePage> {
                       labelType: NavigationRailLabelType.all,
                       destinations: const [
                         NavigationRailDestination(icon: Icon(Icons.dashboard), label: Text('状态')),
+                        NavigationRailDestination(icon: Icon(Icons.alt_route), label: Text('路由')),
                         NavigationRailDestination(icon: Icon(Icons.settings), label: Text('配置')),
                         NavigationRailDestination(icon: Icon(Icons.bug_report), label: Text('Debug')),
                       ],
@@ -2397,6 +2544,7 @@ class _HomePageState extends State<HomePage> {
                   onDestinationSelected: (i) => setState(() => _tabIndex = i),
                   destinations: const [
                     NavigationDestination(icon: Icon(Icons.dashboard), label: '状态'),
+                    NavigationDestination(icon: Icon(Icons.alt_route), label: '路由'),
                     NavigationDestination(icon: Icon(Icons.settings), label: '配置'),
                     NavigationDestination(icon: Icon(Icons.bug_report), label: 'Debug'),
                   ],
