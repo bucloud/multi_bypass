@@ -28,7 +28,7 @@ jobs:
           cd ../..
 
           mkdir -p /tmp/pkg/wg-wss-proxy
-          cp scripts/wg-wss-proxy/go.mod scripts/wg-wss-proxy/main.go scripts/wg-wss-proxy/admin.go /tmp/pkg/wg-wss-proxy/
+          cp scripts/wg-wss-proxy/go.mod scripts/wg-wss-proxy/*.go /tmp/pkg/wg-wss-proxy/
           cp scripts/install_vps.sh /tmp/pkg/wg-wss-proxy/install_vps.sh
           chmod +x /tmp/pkg/wg-wss-proxy/install_vps.sh
 
