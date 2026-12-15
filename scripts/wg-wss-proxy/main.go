@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"flag"
 	"io"
 	"log"
@@ -19,7 +18,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
-	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/http2"
 )
 
@@ -285,37 +283,20 @@ func handleConnect(w http.ResponseWriter, r *http.Request, token string) {
 	wg.Wait()
 }
 
-func buildTLSConfig(domain, certFile, keyFile, cacheDir string) (*tls.Config, http.Handler, error) {
-	if certFile != "" && keyFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, nil, err
-		}
-		return &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-			NextProtos:   []string{"h3", "h2", "http/1.1"},
-		}, nil, nil
-	}
 
-	m := &autocert.Manager{
-		Prompt:     autocert.AcceptTOS,
-		HostPolicy: autocert.HostWhitelist(domain),
-		Cache:      autocert.DirCache(cacheDir),
-	}
-	tlsCfg := m.TLSConfig()
-	tlsCfg.MinVersion = tls.VersionTLS12
-	tlsCfg.NextProtos = []string{"h3", "h2", "http/1.1", "acme-tls/1"}
-	return tlsCfg, m.HTTPHandler(nil), nil
-}
 
 func main() {
 	listen := flag.String("listen", ":443,:10810", "Comma-separated HTTPS/H2/H3/WSS dual-stack listen addresses")
 	httpAddr := flag.String("http", ":80", "HTTP-01 ACME challenge listen address")
-	domain := flag.String("domain", "", "Domain for Let's Encrypt autocert (e.g. s.example.com)")
+	domain := flag.String("domain", "", "Comma-separated domains for ACME (e.g. s.example.com,*.example.com)")
 	certFile := flag.String("cert", "", "Optional static TLS cert PEM path")
 	keyFile := flag.String("key", "", "Optional static TLS key PEM path")
-	cacheDir := flag.String("cert-dir", "/var/lib/wg-wss-proxy/certs", "Autocert cache directory")
+	cacheDir := flag.String("cert-dir", "/var/lib/wg-wss-proxy/certs", "ACME/TLS cert cache directory")
+	cfZones := flag.String("zone", "", "Comma-separated Cloudflare zones for auto DNS + cert (also reads CF_ZONES)")
+	cfName := flag.String("name", "", "Single DNS record name under -zone, e.g. hk1 (also reads CF_NAME)")
+	cfIPv4 := flag.String("ipv4", "", "Optional manual IPv4 override for DNS registration (also reads CF_IPV4)")
+	cfIPv6 := flag.String("ipv6", "", "Optional manual IPv6 override for DNS registration (also reads CF_IPV6)")
+	cfToken := flag.String("cf-token", "", "Cloudflare API Token for DNS-01 auto-renew (also reads CF_API_TOKEN / CF_Token)")
 	wgTarget := flag.String("wg", "127.0.0.1:10808", "WireGuard UDP target")
 	token := flag.String("token", "", "Client Bearer auth token")
 	adminToken := flag.String("admin-token", "", "Independent Admin Bearer token for Worker/CLI")
@@ -337,11 +318,39 @@ func main() {
 
 	wgMgr := NewWGManager(*wgIface, *wgSubnet, *wgSubnet6, *dataDir, *srcDir, *adminToken)
 
-	if *domain == "" && (*certFile == "" || *keyFile == "") {
-		log.Fatal("must specify -domain (for autocert) or -cert & -key")
+	effZones := strings.TrimSpace(*cfZones)
+	if effZones == "" {
+		effZones = strings.TrimSpace(os.Getenv("CF_ZONES"))
+	}
+	effName := strings.TrimSpace(*cfName)
+	if effName == "" {
+		effName = strings.TrimSpace(os.Getenv("CF_NAME"))
+	}
+	effCFToken := strings.TrimSpace(*cfToken)
+	if effCFToken == "" {
+		effCFToken = strings.TrimSpace(os.Getenv("CF_API_TOKEN"))
+	}
+	if effCFToken == "" {
+		effCFToken = strings.TrimSpace(os.Getenv("CF_Token"))
 	}
 
-	tlsCfg, acmeHTTPHandler, err := buildTLSConfig(*domain, *certFile, *keyFile, *cacheDir)
+	if *domain == "" && (effZones == "" || effName == "") && (*certFile == "" || *keyFile == "") {
+		log.Fatal("must specify -domain, or (-zone and -name), or (-cert & -key)")
+	}
+
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	effIPv4 := strings.TrimSpace(*cfIPv4)
+	if effIPv4 == "" {
+		effIPv4 = strings.TrimSpace(os.Getenv("CF_IPV4"))
+	}
+	effIPv6 := strings.TrimSpace(*cfIPv6)
+	if effIPv6 == "" {
+		effIPv6 = strings.TrimSpace(os.Getenv("CF_IPV6"))
+	}
+
+	tlsCfg, acmeHTTPHandler, err := buildTLSConfig(rootCtx, *domain, effZones, effName, effIPv4, effIPv6, *certFile, *keyFile, *cacheDir, effCFToken)
 	if err != nil {
 		log.Fatalf("TLS init failed: %v", err)
 	}
@@ -439,6 +448,7 @@ func main() {
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
+		rootCancel()
 		for _, s := range h3Srvs {
 			_ = s.Close()
 		}

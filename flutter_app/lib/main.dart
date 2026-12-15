@@ -87,7 +87,7 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _autoRouteEntries = [];
   int _pollTick = 0;
   Map<String, dynamic> _netInfo = {};
-  String _appVersion = '0.1.3';
+  String _appVersion = '0.1.4';
   int _appBuild = 1;
   Map<String, dynamic>? _pendingUpdate;
   final _nodePriorityCtrl = TextEditingController(text: '100');

@@ -18,6 +18,11 @@ ADMIN_TOKEN=""
 WG_PORT="10808"
 LISTEN_PORTS=":443,:10810"
 TAR_URL=""
+CF_TOKEN=""
+CF_ZONES=""
+CF_NAME=""
+CF_IPV4=""
+CF_IPV6=""
 UPDATE_ONLY=false
 
 while [[ $# -gt 0 ]]; do
@@ -28,6 +33,11 @@ while [[ $# -gt 0 ]]; do
     --wg-port) WG_PORT="$2"; shift 2 ;;
     --listen) LISTEN_PORTS="$2"; shift 2 ;;
     --tar-url) TAR_URL="$2"; shift 2 ;;
+    --cf-token) CF_TOKEN="$2"; shift 2 ;;
+    --zone) CF_ZONES="$2"; shift 2 ;;
+    --name) CF_NAME="$2"; shift 2 ;;
+    --ipv4) CF_IPV4="$2"; shift 2 ;;
+    --ipv6) CF_IPV6="$2"; shift 2 ;;
     --update) UPDATE_ONLY=true; shift ;;
     *) echo "Unknown arg: $1"; exit 1 ;;
   esac
@@ -94,8 +104,8 @@ if [[ "$UPDATE_ONLY" == true ]]; then
   exit 0
 fi
 
-if [[ -z "$DOMAIN" ]]; then
-  echo "请传入 --domain 参数，例如: bash install_vps.sh --domain s.example.com"
+if [[ -z "$DOMAIN" && ( -z "$CF_ZONES" || -z "$CF_NAME" ) ]]; then
+  echo "请传入 --domain，或同时传入 --zone 和 --name（例如: --zone a.com,b.com --name hk1 --cf-token xxx）"
   exit 1
 fi
 
@@ -177,6 +187,11 @@ if [[ -f "$ENV_FILE" ]]; then
   source "$ENV_FILE"
 fi
 CLIENT_TOKEN=${CLIENT_TOKEN:-${PROXY_TOKEN:-$(openssl rand -hex 16)}}
+CF_TOKEN=${CF_TOKEN:-${CF_API_TOKEN:-}}
+CF_ZONES=${CF_ZONES:-}
+CF_NAME=${CF_NAME:-}
+CF_IPV4=${CF_IPV4:-}
+CF_IPV6=${CF_IPV6:-}
 ADMIN_TOKEN=${ADMIN_TOKEN:-${PROXY_ADMIN_TOKEN:-$(openssl rand -hex 24)}}
 
 cat > "$ENV_FILE" << EOF
@@ -185,6 +200,11 @@ PROXY_LISTEN=${LISTEN_PORTS}
 PROXY_WG_TARGET=127.0.0.1:${WG_PORT}
 PROXY_TOKEN=${CLIENT_TOKEN}
 PROXY_ADMIN_TOKEN=${ADMIN_TOKEN}
+CF_API_TOKEN=${CF_TOKEN}
+CF_ZONES=${CF_ZONES}
+CF_NAME=${CF_NAME}
+CF_IPV4=${CF_IPV4}
+CF_IPV6=${CF_IPV6}
 EOF
 chmod 600 "$ENV_FILE"
 
@@ -219,9 +239,9 @@ cat << JSON
   "name": "VPS Node (${DOMAIN})",
   "wg_endpoints": ["<VPS_IPv4>:${WG_PORT}", "[<VPS_IPv6>]:${WG_PORT}"],
   "wg_pubkey": "${WG_PUB}",
-  "h2_fallback": "https://${DOMAIN}",
+  "h2_fallback": "https://${DOMAIN%%,*}",
   "auth_token": "${CLIENT_TOKEN}",
-  "admin_url": "https://${DOMAIN}",
+  "admin_url": "https://${DOMAIN%%,*}",
   "admin_token": "${ADMIN_TOKEN}",
   "priority": 100,
   "weight": 100
