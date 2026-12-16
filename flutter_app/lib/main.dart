@@ -1175,123 +1175,30 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // 1. 顶部：连接状态 + 紧凑系统级状态摘要
                 Row(
                   children: [
-                    Icon(Icons.circle, color: _statusColor(), size: 14),
+                    Icon(Icons.circle, color: _statusColor(), size: 12),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text('状态: $_status', style: Theme.of(context).textTheme.titleMedium),
+                      child: Text('$_status', style: Theme.of(context).textTheme.titleMedium),
                     ),
                     if (isConnected)
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(_fmtDuration(_stats['uptime_sec']), style: const TextStyle(fontSize: 12)),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                if (!_useManualNode) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField(
-                          value: _selectedNode,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: '目标节点',
-                            isDense: true,
-                          ),
-                          items: _nodes.map((n) => DropdownMenuItem(
-                            value: n,
-                            child: Text(
-                              '${n['name'] ?? n['id']} [P:${n['priority'] ?? 100} W:${n['weight'] ?? 100}]',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          )).toList(),
-                          onChanged: (v) async {
-                            setState(() {
-                              _selectedNode = v as Map?;
-                              if (v != null) {
-                                _nodePriorityCtrl.text = '${v['priority'] ?? 100}';
-                                _nodeWeightCtrl.text = '${v['weight'] ?? 100}';
-                              }
-                            });
-                            await _saveConfig();
-                          },
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(_fmtDuration(_stats['uptime_sec']), style: const TextStyle(fontSize: 11)),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        tooltip: '刷新节点列表',
-                        icon: const Icon(Icons.refresh),
-                        onPressed: _loadNodes,
-                      ),
-                    ],
-                  ),
-                ] else
-                  Text('目标节点: 手动节点 (${node?['id'] ?? 'manual'})', style: const TextStyle(fontWeight: FontWeight.w500)),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<int>(
-                  value: _forceMode,
-                  decoration: const InputDecoration(
-                    labelText: '通道加速模式',
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('自动优选 (WG / WSS / Pure)')),
-                    DropdownMenuItem(value: 1, child: Text('强制 WireGuard')),
-                    DropdownMenuItem(value: 2, child: Text('强制 WG-over-WSS')),
-                    DropdownMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)')),
-                  ],
-                  onChanged: (v) async {
-                    setState(() => _forceMode = v ?? 0);
-                    await _saveConfig();
-                  },
-                ),
-                const SizedBox(height: 10),
-                Text('当前通道: ${_stats['active_mode'] ?? '-'}  ·  端点: ${_stats['active_endpoint'] ?? (_detail.isNotEmpty ? _detail : '-')}'),
-                Text('内网 IP: ${_stats['client_ip'] ?? node?['client_ip'] ?? '-'}  ·  延迟: ${_stats['rtt_ms'] != null && _stats['rtt_ms'] >= 0 ? '${_stats['rtt_ms']} ms' : (_testResult != null ? 'WG:${_testResult!['wg_rtt_ms']}ms / WSS:${_testResult!['h2_rtt_ms']}ms' : '-')}'),
-                if (node != null)
-                  Text('节点调度: 优先级 ${node['priority'] ?? 100} | 权重 ${node['weight'] ?? 100} | 惩罚 ${node['penalty'] ?? 0}',
-                      style: Theme.of(context).textTheme.bodySmall),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _toggleConnect,
-                        icon: Icon(isConnected ? Icons.stop : Icons.play_arrow),
-                        label: Text(isConnected ? '断开连接' : '一键连接'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    OutlinedButton.icon(
-                      onPressed: _runNodeTest,
-                      icon: const Icon(Icons.speed),
-                      label: const Text('测速'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('流量统计与实时曲线', style: Theme.of(context).textTheme.titleMedium),
-                    TextButton.icon(
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 17,
+                      tooltip: '重置流量曲线',
                       onPressed: () {
                         setState(() {
                           _rxHistory.fillRange(0, _rxHistory.length, 0.0);
@@ -1300,72 +1207,80 @@ class _HomePageState extends State<HomePage> {
                           _peakTxBps = 0;
                         });
                       },
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: const Text('重置曲线'),
+                      icon: const Icon(Icons.restart_alt),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
+                Text(
+                  '通道:${_stats['active_mode'] ?? '-'} · 端点:${_stats['active_endpoint'] ?? (_detail.isNotEmpty ? _detail : '-')} · IP:${_stats['client_ip'] ?? node?['client_ip'] ?? '-'} · 延迟:${_stats['rtt_ms'] != null && _stats['rtt_ms'] >= 0 ? '${_stats['rtt_ms']}ms' : (_testResult != null ? 'WG:${_testResult!['wg_rtt_ms']}ms/WSS:${_testResult!['h2_rtt_ms']}ms' : '-')}',
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
+                Text(
+                  '${node != null ? '调度:P${node['priority'] ?? 100}/W${node['weight'] ?? 100}/罚${node['penalty'] ?? 0} · ' : ''}WG:$wgPkts · 兜底:$h2Pkts · 绕过:${_stats['bypass_packets'] ?? 0} · DNS改写:${_stats['dns_rewrites'] ?? 0}',
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
+                const SizedBox(height: 10),
+
+                // 2. 中部：RX/TX 紧凑指标 + 60s 实时流量曲线
                 Row(
                   children: [
                     Expanded(
                       child: Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
                           color: Colors.green.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: Colors.green.withOpacity(0.25)),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Row(
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Icon(Icons.arrow_downward, size: 14, color: Colors.green),
-                                SizedBox(width: 4),
-                                Text('下行 RX', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.green)),
+                                const Text('下行 RX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green)),
+                                Text('${_fmtBytes(rxBps)}/s', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                               ],
                             ),
-                            const SizedBox(height: 4),
-                            Text('${_fmtBytes(rxBps)}/s', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 2),
                             Text('累计 ${_fmtBytes(_stats['rx_bytes'])} · 峰值 ${_fmtBytes(_peakRxBps)}/s',
-                                style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                                style: const TextStyle(fontSize: 10, color: Colors.grey)),
                           ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
                           color: Colors.blue.withOpacity(0.08),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: Colors.blue.withOpacity(0.25)),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Row(
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Icon(Icons.arrow_upward, size: 14, color: Colors.blue),
-                                SizedBox(width: 4),
-                                Text('上行 TX', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.blue)),
+                                const Text('上行 TX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue)),
+                                Text('${_fmtBytes(txBps)}/s', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                               ],
                             ),
-                            const SizedBox(height: 4),
-                            Text('${_fmtBytes(txBps)}/s', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 2),
                             Text('累计 ${_fmtBytes(_stats['tx_bytes'])} · 峰值 ${_fmtBytes(_peakTxBps)}/s',
-                                style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                                style: const TextStyle(fontSize: 10, color: Colors.grey)),
                           ],
                         ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 SizedBox(
-                  height: 110,
+                  height: 105,
                   width: double.infinity,
                   child: CustomPaint(
                     painter: _TrafficChartPainter(
@@ -1377,50 +1292,137 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                const Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Icon(Icons.circle, size: 8, color: Colors.green),
-                    SizedBox(width: 4),
-                    Text('下行 RX', style: TextStyle(fontSize: 11)),
-                    SizedBox(width: 12),
-                    Icon(Icons.circle, size: 8, color: Colors.blue),
-                    SizedBox(width: 4),
-                    Text('上行 TX (最近 60s)', style: TextStyle(fontSize: 11)),
-                  ],
-                ),
-                const Divider(height: 18),
                 if (totalTunnelPkts > 0) ...[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('通道发包占比 (WG ${(wgRatio * 100).toStringAsFixed(0)}% / 兜底 ${((1 - wgRatio) * 100).toStringAsFixed(0)}%)',
-                          style: const TextStyle(fontSize: 12)),
-                      Text('$wgPkts / $h2Pkts', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(
                       value: wgRatio,
-                      minHeight: 6,
+                      minHeight: 5,
                       backgroundColor: Colors.orange.withOpacity(0.35),
                       valueColor: const AlwaysStoppedAnimation<Color>(Colors.teal),
                     ),
                   ),
-                  const SizedBox(height: 8),
                 ],
+                const Divider(height: 18),
+
+                // 3. 底部：紧凑节点选择、模式切换、刷新/测速与连接按钮
                 Wrap(
-                  spacing: 14,
-                  runSpacing: 4,
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('WG 发包: $wgPkts', style: const TextStyle(fontSize: 12)),
-                    Text('H3/H2/WSS 发包: $h2Pkts', style: const TextStyle(fontSize: 12)),
-                    Text('直连绕过: ${_stats['bypass_packets'] ?? 0}', style: const TextStyle(fontSize: 12)),
-                    Text('DNS 改写命中: ${_stats['dns_rewrites'] ?? 0}', style: const TextStyle(fontSize: 12)),
+                    if (!_useManualNode)
+                      PopupMenuButton<Map>(
+                        tooltip: '切换目标节点',
+                        onSelected: (v) async {
+                          setState(() {
+                            _selectedNode = v;
+                            _nodePriorityCtrl.text = '${v['priority'] ?? 100}';
+                            _nodeWeightCtrl.text = '${v['weight'] ?? 100}';
+                          });
+                          await _saveConfig();
+                        },
+                        itemBuilder: (_) => _nodes
+                            .map((n) => PopupMenuItem<Map>(
+                                  value: n,
+                                  child: Text(
+                                    '${n['name'] ?? n['id']} (P:${n['priority'] ?? 100})',
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                ))
+                            .toList(),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Theme.of(context).dividerColor),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.dns_outlined, size: 14),
+                              const SizedBox(width: 4),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 130),
+                                child: Text(
+                                  '${_selectedNode?['name'] ?? _selectedNode?['id'] ?? '选择节点'}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              const Icon(Icons.arrow_drop_down, size: 16),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('手动: ${node?['id'] ?? 'manual'}', style: const TextStyle(fontSize: 11)),
+                      ),
+                    PopupMenuButton<int>(
+                      tooltip: '切换通道模式',
+                      onSelected: (v) async {
+                        setState(() => _forceMode = v);
+                        await _saveConfig();
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 0, child: Text('自动优选 (WG / WSS / Pure)', style: TextStyle(fontSize: 13))),
+                        PopupMenuItem(value: 1, child: Text('强制 WireGuard', style: TextStyle(fontSize: 13))),
+                        PopupMenuItem(value: 2, child: Text('强制 WG-over-WSS', style: TextStyle(fontSize: 13))),
+                        PopupMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)', style: TextStyle(fontSize: 13))),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Theme.of(context).dividerColor),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.tune, size: 14),
+                            const SizedBox(width: 4),
+                            Text(
+                              _forceMode == 0
+                                  ? '自动优选'
+                                  : _forceMode == 1
+                                      ? '强制 WG'
+                                      : _forceMode == 2
+                                          ? 'WG-over-WSS'
+                                          : '纯代理',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            const Icon(Icons.arrow_drop_down, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      tooltip: '刷新节点',
+                      onPressed: _loadNodes,
+                      icon: const Icon(Icons.refresh),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      tooltip: '节点测速',
+                      onPressed: _runNodeTest,
+                      icon: const Icon(Icons.speed),
+                    ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _toggleConnect,
+                    icon: Icon(isConnected ? Icons.stop : Icons.play_arrow),
+                    label: Text(isConnected ? '断开连接' : '一键连接'),
+                  ),
                 ),
               ],
             ),
