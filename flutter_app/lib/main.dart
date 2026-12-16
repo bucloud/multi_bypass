@@ -74,6 +74,7 @@ class _HomePageState extends State<HomePage> {
   bool _useManualNode = false;
   bool _h2Insecure = false;
   bool _enableTunnelIpv6 = false;
+  bool _logTunnelFailures = false;
   String _deviceId = '';
   String _status = 'DISCONNECTED';
   String _detail = '';
@@ -96,7 +97,7 @@ class _HomePageState extends State<HomePage> {
   final _nodeWeightCtrl = TextEditingController(text: '100');
   final _mtuCtrl = TextEditingController(text: '1380');
   final _keepaliveCtrl = TextEditingController(text: '25');
-  final _wssConnsCtrl = TextEditingController(text: '4');
+  final _wssConnsCtrl = TextEditingController(text: '6');
   final _txQueueCtrl = TextEditingController(text: '4096');
   final _wsBufKbCtrl = TextEditingController(text: '128');
   final _dialTimeoutCtrl = TextEditingController(text: '6');
@@ -104,10 +105,12 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic> _currentTuningMap() => {
         'mtu': int.tryParse(_mtuCtrl.text.trim()) ?? 1380,
         'wg_keepalive': int.tryParse(_keepaliveCtrl.text.trim()) ?? 25,
-        'wss_conns': int.tryParse(_wssConnsCtrl.text.trim()) ?? 4,
+        'wss_conns': int.tryParse(_wssConnsCtrl.text.trim()) ?? 6,
         'tx_queue': int.tryParse(_txQueueCtrl.text.trim()) ?? 4096,
         'ws_buf_kb': int.tryParse(_wsBufKbCtrl.text.trim()) ?? 128,
         'dial_timeout_s': int.tryParse(_dialTimeoutCtrl.text.trim()) ?? 6,
+        'max_log_mb': 5,
+        'log_tunnel_failures': _logTunnelFailures,
       };
   Map<String, Map<String, int>> _nodePrefs = {};
   final List<String> _appLogs = [];
@@ -221,7 +224,8 @@ class _HomePageState extends State<HomePage> {
       _forceMode = prefs.getInt('force_mode') ?? 0;
       _mtuCtrl.text = (prefs.getInt('tune_mtu') ?? 1380).toString();
       _keepaliveCtrl.text = (prefs.getInt('tune_keepalive') ?? 25).toString();
-      _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 4).toString();
+      _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 6).toString();
+      _logTunnelFailures = prefs.getBool('tune_log_tunnel_failures') ?? false;
       _txQueueCtrl.text = (prefs.getInt('tune_tx_queue') ?? 4096).toString();
       _wsBufKbCtrl.text = (prefs.getInt('tune_ws_buf_kb') ?? 128).toString();
       _dialTimeoutCtrl.text = (prefs.getInt('tune_dial_timeout') ?? 6).toString();
@@ -282,6 +286,7 @@ class _HomePageState extends State<HomePage> {
     await prefs.setInt('tune_tx_queue', tm['tx_queue'] as int);
     await prefs.setInt('tune_ws_buf_kb', tm['ws_buf_kb'] as int);
     await prefs.setInt('tune_dial_timeout', tm['dial_timeout_s'] as int);
+    await prefs.setBool('tune_log_tunnel_failures', _logTunnelFailures);
     await _engine.setTuningConfig(tm);
     await _engine.setAutoNetworkConfig(
       enabled: _autoRuleEnabled,
@@ -2264,13 +2269,23 @@ class _HomePageState extends State<HomePage> {
                       value: _enableTunnelIpv6,
                       onChanged: (v) => setState(() => _enableTunnelIpv6 = v),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('记录通道转发失败原因（Debug 排查）', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text('开启后会在 Debug 日志输出 Pure/直连/DNS 失败详情（日志上限 5MB 滚动覆盖）', style: TextStyle(fontSize: 11)),
+                      value: _logTunnelFailures,
+                      onChanged: (v) async {
+                        setState(() => _logTunnelFailures = v);
+                        await _engine.setTuningConfig(_tuningMap());
+                      },
+                    ),
                     Align(
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
                         onPressed: () => setState(() {
                           _mtuCtrl.text = '1380';
                           _keepaliveCtrl.text = '25';
-                          _wssConnsCtrl.text = '4';
+                          _wssConnsCtrl.text = '6';
                           _txQueueCtrl.text = '4096';
                           _wsBufKbCtrl.text = '128';
                           _dialTimeoutCtrl.text = '6';
@@ -2397,6 +2412,8 @@ class _HomePageState extends State<HomePage> {
           return low.contains('[pure]');
         case 'route':
           return low.contains('[route]') || low.contains('[auto-route]') || low.contains('[dns]') || low.contains('directstack');
+        case 'err':
+          return low.contains('[tunnel-err]') || low.contains('失败');
         case 'test':
           return low.contains('[test]') || low.contains('测速');
         default:
@@ -2419,6 +2436,7 @@ class _HomePageState extends State<HomePage> {
       ('wss', 'WSS/H2'),
       ('pure', 'Pure'),
       ('route', '路由/DNS'),
+      ('err', '失败原因'),
       ('test', '测速'),
     ];
 
@@ -2439,7 +2457,20 @@ class _HomePageState extends State<HomePage> {
                     onSelected: (_) => setState(() => _debugFilter = item.$1),
                   ),
                 );
-              }).toList(),
+              }).followedBy([
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: FilterChip(
+                    label: const Text('记录转发失败', style: TextStyle(fontSize: 12)),
+                    selected: _logTunnelFailures,
+                    onSelected: (v) async {
+                      setState(() => _logTunnelFailures = v);
+                      await _engine.setTuningConfig(_tuningMap());
+                      await _savePrefs();
+                    },
+                  ),
+                ),
+              ]).toList(),
             ),
           ),
         ),

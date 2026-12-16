@@ -531,6 +531,9 @@ func (p *PureProxyTunnel) bridgeViaWSS(local net.Conn, target string) {
 	hdr := http.Header{"Authorization": []string{"Bearer " + p.authToken}}
 	ws, _, err := dialer.DialContext(p.ctx, wsURL.String(), hdr)
 	if err != nil {
+		if GetTuningConfig().LogTunnelFailures {
+			Logf("[tunnel-err] [pure-wss] %s 失败: %v", target, err)
+		}
 		return
 	}
 	defer ws.Close()
@@ -629,10 +632,24 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 		}
 	}
 	if err != nil {
+		if GetTuningConfig().LogTunnelFailures {
+			protoLabel := "h2"
+			if useH3 {
+				protoLabel = "h3"
+			}
+			Logf("[tunnel-err] [pure-%s] %s 失败: %v", protoLabel, target, err)
+		}
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if GetTuningConfig().LogTunnelFailures {
+			protoLabel := "h2"
+			if useH3 {
+				protoLabel = "h3"
+			}
+			Logf("[tunnel-err] [pure-%s] %s 返回 HTTP %d", protoLabel, target, resp.StatusCode)
+		}
 		return
 	}
 

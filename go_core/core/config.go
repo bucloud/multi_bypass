@@ -7,22 +7,26 @@ import (
 
 // CoreTuningConfig 核心性能与缓冲参数，支持 UI 实时调整
 type CoreTuningConfig struct {
-	MTU            int `json:"mtu"`
-	WGKeepaliveSec int `json:"wg_keepalive"`
-	WSSConns       int `json:"wss_conns"`
-	TxQueueSize    int `json:"tx_queue"`
-	WSBufferKB     int `json:"ws_buf_kb"`
-	DialTimeoutSec int `json:"dial_timeout_s"`
+	MTU               int  `json:"mtu"`
+	WGKeepaliveSec    int  `json:"wg_keepalive"`
+	WSSConns          int  `json:"wss_conns"`
+	TxQueueSize       int  `json:"tx_queue"`
+	WSBufferKB        int  `json:"ws_buf_kb"`
+	DialTimeoutSec    int  `json:"dial_timeout_s"`
+	MaxLogMB          int  `json:"max_log_mb"`
+	LogTunnelFailures bool `json:"log_tunnel_failures"`
 }
 
 func DefaultTuningConfig() CoreTuningConfig {
 	return CoreTuningConfig{
-		MTU:            1380,
-		WGKeepaliveSec: 25,
-		WSSConns:       4,
-		TxQueueSize:    4096,
-		WSBufferKB:     128,
-		DialTimeoutSec: 6,
+		MTU:               1380,
+		WGKeepaliveSec:    25,
+		WSSConns:          6,
+		TxQueueSize:       4096,
+		WSBufferKB:        128,
+		DialTimeoutSec:    6,
+		MaxLogMB:          5,
+		LogTunnelFailures: false,
 	}
 }
 
@@ -34,7 +38,7 @@ func (c CoreTuningConfig) normalized() CoreTuningConfig {
 	if c.WGKeepaliveSec < 5 || c.WGKeepaliveSec > 120 {
 		c.WGKeepaliveSec = def.WGKeepaliveSec
 	}
-	if c.WSSConns < 1 || c.WSSConns > 8 {
+	if c.WSSConns < 1 || c.WSSConns > 16 {
 		c.WSSConns = def.WSSConns
 	}
 	if c.TxQueueSize < 512 || c.TxQueueSize > 16384 {
@@ -45,6 +49,9 @@ func (c CoreTuningConfig) normalized() CoreTuningConfig {
 	}
 	if c.DialTimeoutSec < 3 || c.DialTimeoutSec > 20 {
 		c.DialTimeoutSec = def.DialTimeoutSec
+	}
+	if c.MaxLogMB < 1 || c.MaxLogMB > 50 {
+		c.MaxLogMB = def.MaxLogMB
 	}
 	return c
 }
@@ -62,9 +69,10 @@ func SetTuningConfigJSON(raw string) error {
 	tuningMu.Lock()
 	tuningCfg = cfg.normalized()
 	tuningMu.Unlock()
-	Logf("[cfg] 已更新核心参数: mtu=%d keepalive=%ds wss_conns=%d tx_queue=%d ws_buf=%dKB timeout=%ds",
+	Logf("[cfg] 已更新核心参数: mtu=%d keepalive=%ds wss_conns=%d tx_queue=%d ws_buf=%dKB timeout=%ds log=%dMB fail_log=%v",
 		tuningCfg.MTU, tuningCfg.WGKeepaliveSec, tuningCfg.WSSConns,
-		tuningCfg.TxQueueSize, tuningCfg.WSBufferKB, tuningCfg.DialTimeoutSec)
+		tuningCfg.TxQueueSize, tuningCfg.WSBufferKB, tuningCfg.DialTimeoutSec,
+		tuningCfg.MaxLogMB, tuningCfg.LogTunnelFailures)
 	return nil
 }
 

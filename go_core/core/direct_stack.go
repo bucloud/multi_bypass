@@ -200,7 +200,11 @@ func (d *DirectStack) handleDirectTCP(local net.Conn, dstIPStr, target string) {
 			if pt, pErr := newOneShotWSSBridge(d.ctx, u, d.mgr.node.AuthToken, d.mgr.node.H2Insecure, target); pErr == nil {
 				pipeConns(local, pt)
 				return
+			} else if GetTuningConfig().LogTunnelFailures {
+				Logf("[tunnel-err] [direct-tcp->wss] %s 救活失败: %v", target, pErr)
 			}
+		} else if GetTuningConfig().LogTunnelFailures {
+			Logf("[tunnel-err] [direct-tcp] %s 失败: %v", target, err)
 		}
 		return
 	}
@@ -225,6 +229,9 @@ func (d *DirectStack) handleDirectUDP(local net.Conn, dstIPStr, target string) {
 	}
 	remote, err := protectedDialer(3*time.Second, d.protect).DialContext(d.ctx, "udp", target)
 	if err != nil {
+		if GetTuningConfig().LogTunnelFailures {
+			Logf("[tunnel-err] [direct-udp] %s 失败: %v", target, err)
+		}
 		d.router.RecordDirectFailure(dstAddr, err.Error())
 		return
 	}

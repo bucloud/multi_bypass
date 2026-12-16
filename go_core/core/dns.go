@@ -340,6 +340,8 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			}
 			if err == nil && len(respPayload) > 0 && onAsyncResp != nil {
 				onAsyncResp(wrapDNSUDPResponse(reqCopy, ipVer, ihl, respPayload))
+			} else if err != nil && GetTuningConfig().LogTunnelFailures {
+				Logf("[tunnel-err] [dns-direct] %s 解析失败: %v", qname, err)
 			}
 		}()
 		return nil, true, true
@@ -359,6 +361,8 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 				if onAsyncResp != nil {
 					onAsyncResp(wrapDNSUDPResponse(reqCopy, ipVer, ihl, respPayload))
 				}
+			} else if err != nil && GetTuningConfig().LogTunnelFailures {
+				Logf("[tunnel-err] [dns-doh] %s 解析失败: %v", qname, err)
 			}
 		}()
 		return nil, true, true

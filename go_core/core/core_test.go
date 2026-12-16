@@ -235,3 +235,26 @@ func indexOfSub(s, sub string) int {
 	}
 	return -1
 }
+
+func TestLoggerRolling5MB(t *testing.T) {
+	ClearLogs()
+	defer ClearLogs()
+	_ = SetTuningConfigJSON(`{"max_log_mb":1}`)
+	defer func() { _ = SetTuningConfigJSON(`{}`) }()
+
+	chunk := make([]byte, 4096)
+	for i := range chunk {
+		chunk[i] = 'a'
+	}
+	s := string(chunk)
+	for i := 0; i < 320; i++ {
+		Logf("msg-%d-%s", i, s)
+	}
+	dumped := DumpLogs()
+	if len(dumped) > 1024*1024+8192 {
+		t.Fatalf("expected rolling cap around 1MB, got %d bytes", len(dumped))
+	}
+	if len(dumped) == 0 {
+		t.Fatal("expected non-empty rolled logs")
+	}
+}
