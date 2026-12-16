@@ -38,6 +38,7 @@ type StatsSnapshot struct {
 	ActiveEndpoint string `json:"active_endpoint"`
 	ClientIP       string `json:"client_ip"`
 	RttMs          int64  `json:"rtt_ms"`
+	NodePenalty    int    `json:"node_penalty"`
 }
 
 func NewTrafficStats() *TrafficStats {
@@ -49,7 +50,7 @@ func (s *TrafficStats) AddTx(n uint64, mode ChannelMode) {
 	s.txBytes.Add(n)
 	if mode == ModeWireGuard {
 		s.wgPackets.Add(1)
-	} else if mode == ModeHTTP2Fallback {
+	} else if mode == ModeHTTP2Fallback || mode == ModePureProxy {
 		s.h2Packets.Add(1)
 	}
 }
@@ -93,6 +94,7 @@ func (s *TrafficStats) SnapshotJSON(mode ChannelMode, nodeID, nodeName, activeEn
 		ActiveEndpoint: activeEndpoint,
 		ClientIP:       clientIP,
 		RttMs:          rttMs,
+		NodePenalty:    GetNodePenalty(nodeID),
 	}
 	b, _ := json.Marshal(snap)
 	return string(b)

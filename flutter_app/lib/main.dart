@@ -1217,7 +1217,7 @@ class _HomePageState extends State<HomePage> {
                   style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
                 ),
                 Text(
-                  '${node != null ? '调度:P${node['priority'] ?? 100}/W${node['weight'] ?? 100}/罚${node['penalty'] ?? 0} · ' : ''}WG:$wgPkts · 兜底:$h2Pkts · 绕过:${_stats['bypass_packets'] ?? 0} · DNS改写:${_stats['dns_rewrites'] ?? 0}',
+                  '${node != null ? '调度:P${node['priority'] ?? 100}/W${node['weight'] ?? 100}/罚${_stats['node_penalty'] ?? node['penalty'] ?? 0} · ' : ''}WG:$wgPkts · 兜底:$h2Pkts · 绕过:${_stats['bypass_packets'] ?? 0} · DNS改写:${_stats['dns_rewrites'] ?? 0}',
                   style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
                 ),
                 const SizedBox(height: 10),

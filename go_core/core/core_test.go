@@ -206,3 +206,32 @@ func TestUnifiedDomainWildcardAndSuffix(t *testing.T) {
 		t.Fatalf("expected bare ads.example rewrite to match *.ads.example, ok=%v ip=%v", ok, ip)
 	}
 }
+
+func TestRankNodesWithPenalty(t *testing.T) {
+	ResetNodePenalties()
+	defer ResetNodePenalties()
+
+	ApplyNodePenalty("n1", 50)
+	if got := GetNodePenalty("n1"); got != 50 {
+		t.Fatalf("expected penalty 50, got %d", got)
+	}
+	ranked := RankNodesJSON(`[{"id":"n1","priority":100,"weight":100},{"id":"n2","priority":100,"weight":100}]`)
+	if len(ranked) < 10 || ranked[0] != '[' {
+		t.Fatalf("unexpected ranked json: %s", ranked)
+	}
+	// n2 (score 1100) must rank ahead of n1 (score 1050)
+	idx1 := indexOfSub(ranked, `"n1"`)
+	idx2 := indexOfSub(ranked, `"n2"`)
+	if idx2 < 0 || idx1 < 0 || idx2 > idx1 {
+		t.Fatalf("expected n2 before n1 after penalty, got: %s", ranked)
+	}
+}
+
+func indexOfSub(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

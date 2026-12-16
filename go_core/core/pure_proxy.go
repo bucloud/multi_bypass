@@ -223,6 +223,8 @@ func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 	h2TLS.NextProtos = []string{"h2"}
 	return &http2.Transport{
 		TLSClientConfig: h2TLS,
+		ReadIdleTimeout: 20 * time.Second,
+		PingTimeout:     10 * time.Second,
 		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 			dialAddr := proxyHostPort
 			if dialAddr == "" {
@@ -252,6 +254,10 @@ func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTrippe
 	h3TLS.NextProtos = []string{http3.NextProtoH3}
 	return &http3.RoundTripper{
 		TLSClientConfig: h3TLS,
+		QUICConfig: &quic.Config{
+			KeepAlivePeriod: 15 * time.Second,
+			MaxIdleTimeout:  45 * time.Second,
+		},
 		Dial: func(ctx context.Context, addr string, cfg *tls.Config, quicCfg *quic.Config) (quic.EarlyConnection, error) {
 			dialAddr := proxyHostPort
 			if dialAddr == "" {

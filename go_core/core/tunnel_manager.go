@@ -464,34 +464,41 @@ func (m *TunnelManager) probeHTTP2Fallback(ctx context.Context) error {
 		wsHint = fmt.Sprintf("TLS证书校验失败(%v)，请在配置页开启「跳过兜底 TLS 证书校验」", wsErr)
 	}
 
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
 	hostPort := u.Host
-	if !strings.Contains(hostPort, ":") {
+	if u.Port() == "" {
 		hostPort = net.JoinHostPort(u.Hostname(), "443")
+	}
+	if h := u.Hostname(); h != "" {
+		tlsCfg.ServerName = h
 	}
 	h2Client := m.h2Client
 	reqURL := &url.URL{Scheme: u.Scheme, Host: u.Host, Opaque: "1.1.1.1:443"}
 	reqHost := ""
+	var reqBody io.ReadCloser
+	reqHdr := http.Header{
+		"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
+	}
 	if h2Client == nil || tlsCfg.InsecureSkipVerify {
 		h2Client = &http.Client{
 			Transport: newH2Transport(tlsCfg, hostPort),
 			Timeout:   dialTimeout,
 		}
-		reqURL = &url.URL{Scheme: "https", Host: "1.1.1.1:443"}
+		reqURL = &url.URL{Scheme: "https", Host: hostPort}
 		reqHost = "1.1.1.1:443"
+		reqHdr.Set("X-Pure-Probe", "1")
+	} else {
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
+		reqBody = pr
 	}
 
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL:    reqURL,
 		Host:   reqHost,
-		Header: http.Header{
-			"Proxy-Authorization": []string{"Bearer " + m.node.AuthToken},
-		},
-		Body: pr,
+		Header: reqHdr,
+		Body:   reqBody,
 	}
 	req = req.WithContext(ctx)
 
