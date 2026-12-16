@@ -2276,7 +2276,7 @@ class _HomePageState extends State<HomePage> {
                       value: _logTunnelFailures,
                       onChanged: (v) async {
                         setState(() => _logTunnelFailures = v);
-                        await _engine.setTuningConfig(_tuningMap());
+                        await _engine.setTuningConfig(_currentTuningMap());
                       },
                     ),
                     Align(
@@ -2465,8 +2465,8 @@ class _HomePageState extends State<HomePage> {
                     selected: _logTunnelFailures,
                     onSelected: (v) async {
                       setState(() => _logTunnelFailures = v);
-                      await _engine.setTuningConfig(_tuningMap());
-                      await _savePrefs();
+                      await _engine.setTuningConfig(_currentTuningMap());
+                      await _saveConfig();
                     },
                   ),
                 ),
