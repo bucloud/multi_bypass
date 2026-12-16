@@ -28,7 +28,7 @@ func TestNodeConnectivity(ctx context.Context, node NodeConfig) NodeTestResult {
 		}
 		d := net.Dialer{Timeout: dialTimeout}
 		allowV6 := HasIPv6Connectivity()
-		for _, ep := range node.WGEndpoints {
+		for _, ep := range ResolveAndDedupeWGEndpoints(ctx, node.WGEndpoints) {
 			if !allowV6 {
 				if h, _, e := net.SplitHostPort(ep); e == nil {
 					if ip := net.ParseIP(h); ip != nil && ip.To4() == nil {

@@ -28,4 +28,4 @@ jobs:
           if [ -n "$CF_KV_NAMESPACE_ID" ]; then
             sed -i "s/REPLACE_WITH_YOUR_KV_NAMESPACE_ID/${CF_KV_NAMESPACE_ID}/g" wrangler.toml
           fi
-          npx --yes wrangler@3 deploy
+          npx --yes wrangler@3 deploy --keep-vars

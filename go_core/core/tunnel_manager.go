@@ -330,6 +330,54 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 	return ModeFailed, fmt.Errorf("%w: node=%s", ErrAllChannelsUnreachable, m.node.ID)
 }
 
+// ResolveAndDedupeWGEndpoints 将 WireGuard 端点中的域名解析为 ip:port 并规范化去重
+func ResolveAndDedupeWGEndpoints(ctx context.Context, endpoints []string) []string {
+	if len(endpoints) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(endpoints)*2)
+	out := make([]string, 0, len(endpoints)*2)
+	addEp := func(ep string) {
+		if _, ok := seen[ep]; !ok {
+			seen[ep] = struct{}{}
+			out = append(out, ep)
+		}
+	}
+
+	for _, raw := range endpoints {
+		ep := strings.TrimSpace(raw)
+		if ep == "" {
+			continue
+		}
+		host, port, err := net.SplitHostPort(ep)
+		if err != nil {
+			addEp(ep)
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			addEp(net.JoinHostPort(ip.String(), port))
+			continue
+		}
+		ips, rErr := ResolveHostMulti(ctx, host)
+		if rErr != nil || len(ips) == 0 {
+			Logf("[probe] WG 域名端点解析失败 %s: %v", ep, rErr)
+			addEp(ep)
+			continue
+		}
+		resolvedCount := 0
+		for _, ipStr := range ips {
+			if ip := net.ParseIP(strings.TrimSpace(ipStr)); ip != nil {
+				addEp(net.JoinHostPort(ip.String(), port))
+				resolvedCount++
+			}
+		}
+		if resolvedCount == 0 {
+			addEp(ep)
+		}
+	}
+	return out
+}
+
 func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, int64) {
 	if len(m.node.WGEndpoints) == 0 {
 		return nil, -1
@@ -341,14 +389,19 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 	probeCtx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 
+	endpoints := ResolveAndDedupeWGEndpoints(probeCtx, m.node.WGEndpoints)
+	if len(endpoints) == 0 {
+		return nil, -1
+	}
+
 	type probeRes struct {
 		ep  string
 		rtt int64
 	}
-	ch := make(chan probeRes, len(m.node.WGEndpoints))
+	ch := make(chan probeRes, len(endpoints))
 	hasKeys := m.node.ClientPrivKey != "" && m.node.WGPublicKey != ""
 	allowV6 := HasIPv6Connectivity()
-	for _, ep := range m.node.WGEndpoints {
+	for _, ep := range endpoints {
 		go func(endpoint string) {
 			if !allowV6 {
 				if h, _, e := net.SplitHostPort(endpoint); e == nil {
@@ -384,7 +437,7 @@ func (m *TunnelManager) probeWireGuardChannels(ctx context.Context) ([]string, i
 	var v6Alive, v4Alive []string
 	var v4Min int64 = -1
 	var v6Min int64 = -1
-	for range m.node.WGEndpoints {
+	for range endpoints {
 		r := <-ch
 		if r.ep == "" {
 			continue

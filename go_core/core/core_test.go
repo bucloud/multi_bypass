@@ -258,3 +258,19 @@ func TestLoggerRolling5MB(t *testing.T) {
 		t.Fatal("expected non-empty rolled logs")
 	}
 }
+
+func TestResolveAndDedupeWGEndpoints(t *testing.T) {
+	cacheDNS("wg-test.local", []string{"1.2.3.4", "5.6.7.8"})
+	eps := ResolveAndDedupeWGEndpoints(context.Background(), []string{
+		"1.2.3.4:51820",
+		"wg-test.local:51820",
+		"[2001:db8:0:0::1]:51820",
+		" 1.2.3.4:51820 ",
+	})
+	if len(eps) != 3 {
+		t.Fatalf("expected 3 deduped endpoints, got %v", eps)
+	}
+	if eps[0] != "1.2.3.4:51820" || eps[1] != "5.6.7.8:51820" || eps[2] != "[2001:db8::1]:51820" {
+		t.Fatalf("unexpected endpoints: %v", eps)
+	}
+}
