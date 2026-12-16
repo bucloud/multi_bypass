@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,6 +58,142 @@ func closeWrite(c net.Conn) {
 	_ = c.Close()
 }
 
+
+type wgSessionConn struct {
+	ws      *websocket.Conn
+	writeMu sync.Mutex
+}
+
+type wgSession struct {
+	id      string
+	udpConn net.Conn
+	mu      sync.Mutex
+	conns   []*wgSessionConn
+	rr      atomic.Uint64
+	closed  atomic.Bool
+}
+
+var (
+	wgSessionsMu sync.Mutex
+	wgSessions   = map[string]*wgSession{}
+)
+
+func getOrCreateWGSession(sid, wgTarget string) (*wgSession, error) {
+	wgSessionsMu.Lock()
+	defer wgSessionsMu.Unlock()
+	if s, ok := wgSessions[sid]; ok && !s.closed.Load() {
+		return s, nil
+	}
+	udpConn, err := net.DialTimeout("udp", wgTarget, 3*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	s := &wgSession{id: sid, udpConn: udpConn}
+	wgSessions[sid] = s
+	go s.rxLoop()
+	return s, nil
+}
+
+func (s *wgSession) addConn(c *wgSessionConn) {
+	s.mu.Lock()
+	s.conns = append(s.conns, c)
+	s.mu.Unlock()
+}
+
+func (s *wgSession) removeConn(c *wgSessionConn) {
+	s.mu.Lock()
+	out := s.conns[:0]
+	for _, item := range s.conns {
+		if item != c {
+			out = append(out, item)
+		}
+	}
+	s.conns = out
+	empty := len(s.conns) == 0
+	s.mu.Unlock()
+	_ = c.ws.Close()
+	if empty {
+		s.close()
+	}
+}
+
+func (s *wgSession) close() {
+	if s.closed.Swap(true) {
+		return
+	}
+	wgSessionsMu.Lock()
+	if cur, ok := wgSessions[s.id]; ok && cur == s {
+		delete(wgSessions, s.id)
+	}
+	wgSessionsMu.Unlock()
+	_ = s.udpConn.Close()
+	s.mu.Lock()
+	for _, c := range s.conns {
+		_ = c.ws.Close()
+	}
+	s.conns = nil
+	s.mu.Unlock()
+}
+
+func (s *wgSession) rxLoop() {
+	defer s.close()
+	bp := bufPool2K.Get().(*[]byte)
+	defer bufPool2K.Put(bp)
+	buf := *bp
+	for {
+		n, err := s.udpConn.Read(buf)
+		if err != nil {
+			return
+		}
+		if n <= 0 {
+			continue
+		}
+		pkt := buf[:n]
+		s.mu.Lock()
+		nConns := len(s.conns)
+		snapshot := make([]*wgSessionConn, nConns)
+		copy(snapshot, s.conns)
+		s.mu.Unlock()
+		if nConns == 0 {
+			return
+		}
+		start := int(s.rr.Add(1) % uint64(nConns))
+		for i := 0; i < nConns; i++ {
+			c := snapshot[(start+i)%nConns]
+			c.writeMu.Lock()
+			_ = c.ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
+			wErr := c.ws.WriteMessage(websocket.BinaryMessage, pkt)
+			c.writeMu.Unlock()
+			if wErr == nil {
+				break
+			}
+			s.removeConn(c)
+		}
+	}
+}
+
+func serveSharedWGSession(sid, wgTarget string, ws *websocket.Conn) {
+	sess, err := getOrCreateWGSession(sid, wgTarget)
+	if err != nil {
+		log.Printf("[wg-ws] session %s dial udp %s err: %v", sid, wgTarget, err)
+		return
+	}
+	sc := &wgSessionConn{ws: ws}
+	sess.addConn(sc)
+	defer sess.removeConn(sc)
+	for {
+		mt, data, rErr := ws.ReadMessage()
+		if rErr != nil {
+			return
+		}
+		if mt == websocket.BinaryMessage && len(data) > 0 {
+			if _, wErr := sess.udpConn.Write(data); wErr != nil {
+				return
+			}
+		}
+	}
+}
+
 func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token string) {
 	if !authOK(r, token) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -77,8 +214,12 @@ func handleTunnelWS(w http.ResponseWriter, r *http.Request, wgTarget, token stri
 	}
 	defer ws.Close()
 
-	// 1. WG-over-WSS (UDP)
+	// 1. WG-over-WSS (UDP): 若携带 X-Session-ID，则多条 WSS 共享同一 UDP socket，避免 wg0 端点漂移
 	if target == "" || target == "wg" {
+		if sid := strings.TrimSpace(r.Header.Get("X-Session-ID")); sid != "" {
+			serveSharedWGSession(sid, wgTarget, ws)
+			return
+		}
 		udpConn, err := net.DialTimeout("udp", wgTarget, 3*time.Second)
 		if err != nil {
 			log.Printf("[wg-ws] dial udp %s err: %v", wgTarget, err)

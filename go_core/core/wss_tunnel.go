@@ -1,7 +1,10 @@
 package core
 
 import (
+	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
@@ -23,8 +26,17 @@ func buildFallbackTLSConfig(u *url.URL, insecureFlag bool) *tls.Config {
 	}
 }
 
+func randomSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return hex.EncodeToString([]byte(time.Now().Format("20060102150405.000")))
+}
+
 type WSSTunnel struct {
 	conns     []*websocket.Conn
+	connsMu   sync.Mutex
 	udpConn   net.PacketConn
 	localAddr string
 	peerMu    sync.RWMutex
@@ -42,6 +54,9 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		return nil, err
 	}
 	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
+	if h := u.Hostname(); h != "" {
+		tlsCfg.ServerName = h
+	}
 	if u.Scheme == "https" || u.Scheme == "h3" {
 		u.Scheme = "wss"
 	} else if u.Scheme == "http" {
@@ -56,41 +71,71 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 
 	cfg := GetTuningConfig()
 	bufBytes := cfg.WSBufferKB * 1024
-	dialer := websocket.Dialer{
-		NetDialContext:   SmartDialContext,
-		HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
-		ReadBufferSize:   bufBytes,
-		WriteBufferSize:  bufBytes,
-		TLSClientConfig:  tlsCfg,
+	sessionID := randomSessionID()
+	hdr := http.Header{
+		"Authorization": []string{"Bearer " + authToken},
+		"X-Session-ID":  []string{sessionID},
 	}
-	hdr := http.Header{"Authorization": []string{"Bearer " + authToken}}
 
-	// 并发建立多条 WSS 连接（默认 4 条），避免单条 TCP 慢启动和队头阻塞
+	var ips []string
+	if host := u.Hostname(); host != "" && net.ParseIP(host) == nil {
+		rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if resolved, rErr := ResolveHostMulti(rCtx, host); rErr == nil && len(resolved) > 0 {
+			ips = resolved
+		}
+		rCancel()
+	}
+
+	dialForIP := func(preferredIP string) (*websocket.Conn, error) {
+		dialer := websocket.Dialer{
+			NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return SmartDialContextPinned(ctx, network, addr, preferredIP)
+			},
+			HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
+			ReadBufferSize:   bufBytes,
+			WriteBufferSize:  bufBytes,
+			TLSClientConfig:  tlsCfg.Clone(),
+		}
+		c, _, dErr := dialer.Dial(u.String(), hdr)
+		return c, dErr
+	}
+
+	// 并发建立多条 WSS 连接（按同族多 IP 轮询分散，配合服务端 X-Session-ID 共享 UDP 池实现真正多 IP 并发加速）
 	targetConns := cfg.WSSConns
+	if targetConns <= 0 {
+		targetConns = 4
+	}
 	type dialRes struct {
 		c   *websocket.Conn
+		ip  string
 		err error
 	}
 	ch := make(chan dialRes, targetConns)
 	for i := 0; i < targetConns; i++ {
-		go func() {
+		prefIP := ""
+		if len(ips) > 0 {
+			prefIP = ips[i%len(ips)]
+		}
+		go func(targetIP string) {
 			defer func() {
 				if rec := recover(); rec != nil {
 					Logf("[wss] dial panic recovered: %v", rec)
 					ch <- dialRes{err: errors.New("dial panic")}
 				}
 			}()
-			c, _, dErr := dialer.Dial(u.String(), hdr)
-			ch <- dialRes{c: c, err: dErr}
-		}()
+			c, dErr := dialForIP(targetIP)
+			ch <- dialRes{c: c, ip: targetIP, err: dErr}
+		}(prefIP)
 	}
 
 	var conns []*websocket.Conn
+	var connIPs []string
 	var lastErr error
 	for i := 0; i < targetConns; i++ {
 		r := <-ch
 		if r.err == nil && r.c != nil {
 			conns = append(conns, r.c)
+			connIPs = append(connIPs, r.ip)
 		} else if r.err != nil {
 			lastErr = r.err
 		}
@@ -110,8 +155,8 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		return nil, err
 	}
 	localAddr := udpConn.LocalAddr().String()
-	Logf("[wss] WG-over-WSS 多链隧道已连接 (%d/%d 条) -> %s (local=%s buf=%dKB queue=%d timeout=%ds)",
-		len(conns), targetConns, u.String(), localAddr, cfg.WSBufferKB, cfg.TxQueueSize, cfg.DialTimeoutSec)
+	Logf("[wss] WG-over-WSS 多IP并发隧道已连接 (%d/%d 条, IPs=%d, sid=%s) -> %s (local=%s)",
+		len(conns), targetConns, len(ips), sessionID[:8], u.String(), localAddr)
 
 	wt := &WSSTunnel{
 		conns:     conns,
@@ -153,104 +198,102 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		}
 	}()
 
-	writeMus := make([]sync.Mutex, len(conns))
-	alive := make([]atomic.Bool, len(conns))
-	dropFns := make([]func(), len(conns))
-	for i := range conns {
-		alive[i].Store(true)
-		idx := i
-		wsConn := conns[i]
+	var attachConn func(idx int, wsConn *websocket.Conn, prefIP string)
+	attachConn = func(idx int, wsConn *websocket.Conn, prefIP string) {
 		var dropOnce sync.Once
-		dropFns[i] = func() {
+		var writeMu sync.Mutex
+		dropConn := func() {
 			dropOnce.Do(func() {
-				alive[idx].Store(false)
 				_ = wsConn.Close()
-				if wt.activeCnt.Add(-1) <= 0 {
+				rem := wt.activeCnt.Add(-1)
+				if rem <= 0 {
 					wt.Close()
-				}
-			})
-		}
-	}
-
-	// 单主用发送调度协程（热备故障秒切，避免多连接导致服务端 wg0 端点频繁漂移）
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				Logf("[wss] tx dispatcher panic recovered: %v", rec)
-				wt.Close()
-			}
-		}()
-		primary := 0
-		for {
-			select {
-			case <-wt.done:
-				return
-			case pkt := <-wt.txChan:
-				sent := false
-				for attempt := 0; attempt < len(conns); attempt++ {
-					idx := (primary + attempt) % len(conns)
-					if !alive[idx].Load() {
-						continue
-					}
-					writeMus[idx].Lock()
-					_ = conns[idx].SetWriteDeadline(time.Now().Add(5 * time.Second))
-					wErr := conns[idx].WriteMessage(websocket.BinaryMessage, pkt)
-					writeMus[idx].Unlock()
-					if wErr == nil {
-						primary = idx
-						sent = true
-						break
-					}
-					dropFns[idx]()
-				}
-				if !sent && wt.IsClosed() {
 					return
 				}
-			}
+				// 后台补齐掉线/劣化连接，维持多 IP 并发数
+				go func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							Logf("[wss#%d] redial panic recovered: %v", idx, rec)
+						}
+					}()
+					for _, wait := range []time.Duration{time.Second, 2 * time.Second, 5 * time.Second} {
+						select {
+						case <-wt.done:
+							return
+						case <-time.After(wait):
+						}
+						if wt.closed.Load() {
+							return
+						}
+						newWS, rErr := dialForIP(prefIP)
+						if rErr == nil && newWS != nil {
+							if wt.closed.Load() {
+								_ = newWS.Close()
+								return
+							}
+							wt.connsMu.Lock()
+							wt.conns = append(wt.conns, newWS)
+							wt.connsMu.Unlock()
+							wt.activeCnt.Add(1)
+							Logf("[wss#%d] 劣化通道已自动重连补齐 (ip=%s)", idx, prefIP)
+							attachConn(idx, newWS, prefIP)
+							return
+						}
+					}
+				}()
+			})
 		}
-	}()
 
-	// 每条 WSS 连接独立保活与接收协程
-	for idx, c := range conns {
-		connIdx := idx
-		wsConn := c
-		dropConn := dropFns[idx]
-
+		// 并发发送协程（各条 WSS 共享 txChan 并发发包 + 4s 写超时剔除劣化连接）
 		go func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					Logf("[wss#%d] ping panic recovered: %v", connIdx, rec)
+					Logf("[wss#%d] tx panic recovered: %v", idx, rec)
 					dropConn()
 				}
 			}()
-			ticker := time.NewTicker(25 * time.Second)
+			ticker := time.NewTicker(20 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-wt.done:
 					return
-				case <-ticker.C:
-					if !alive[connIdx].Load() {
+				case pkt := <-wt.txChan:
+					writeMu.Lock()
+					_ = wsConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+					wErr := wsConn.WriteMessage(websocket.BinaryMessage, pkt)
+					writeMu.Unlock()
+					if wErr != nil {
+						Logf("[wss#%d] 写异常/阻塞超时，切换通道: %v", idx, wErr)
+						dropConn()
 						return
 					}
-					writeMus[connIdx].Lock()
-					_ = wsConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
-					writeMus[connIdx].Unlock()
+				case <-ticker.C:
+					writeMu.Lock()
+					_ = wsConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+					pErr := wsConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(4*time.Second))
+					writeMu.Unlock()
+					if pErr != nil {
+						dropConn()
+						return
+					}
 				}
 			}
 		}()
 
+		// 接收协程
 		go func() {
 			defer func() {
 				if rec := recover(); rec != nil {
-					Logf("[wss#%d] rx panic recovered: %v", connIdx, rec)
+					Logf("[wss#%d] rx panic recovered: %v", idx, rec)
 					dropConn()
 				}
 			}()
 			for {
 				msgType, data, rErr := wsConn.ReadMessage()
 				if rErr != nil {
-					Logf("[wss#%d] 读流结束: %v", connIdx, rErr)
+					Logf("[wss#%d] 读流结束: %v", idx, rErr)
 					dropConn()
 					return
 				}
@@ -264,6 +307,10 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 				}
 			}
 		}()
+	}
+
+	for idx, c := range conns {
+		attachConn(idx, c, connIPs[idx])
 	}
 
 	return wt, nil
@@ -305,10 +352,12 @@ func (w *WSSTunnel) Close() {
 		if w.udpConn != nil {
 			_ = w.udpConn.Close()
 		}
+		w.connsMu.Lock()
 		for _, c := range w.conns {
 			if c != nil {
 				_ = c.Close()
 			}
 		}
+		w.connsMu.Unlock()
 	})
 }

@@ -102,6 +102,23 @@ type dnsCacheEntry struct {
 	exp time.Time
 }
 
+// SmartDialContextPinned 优先直连指定 IP，失败后回退到 SmartDialContext
+func SmartDialContextPinned(ctx context.Context, network, addr, preferredIP string) (net.Conn, error) {
+	if preferredIP != "" {
+		if _, port, err := net.SplitHostPort(addr); err == nil {
+			timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+			if timeout <= 0 {
+				timeout = 6 * time.Second
+			}
+			c, dErr := protectedDialer(timeout, nil).DialContext(ctx, network, net.JoinHostPort(preferredIP, port))
+			if dErr == nil {
+				return c, nil
+			}
+		}
+	}
+	return SmartDialContext(ctx, network, addr)
+}
+
 // SmartDialContext 解决 Android/iOS gomobile DNS 依赖 /etc/resolv.conf 失败，并使用 Happy Eyeballs 并发竞速拨号
 func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
@@ -299,17 +316,14 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 		ips = resolved
 	}
 
-	var lastErr error
-	for _, ipStr := range ips {
+	dialSingleIP := func(dCtx context.Context, ipStr string) (quic.EarlyConnection, error) {
 		udpAddr, aErr := net.ResolveUDPAddr("udp", net.JoinHostPort(ipStr, port))
 		if aErr != nil {
-			lastErr = aErr
-			continue
+			return nil, aErr
 		}
 		udpConn, lErr := net.ListenUDP("udp", nil)
 		if lErr != nil {
-			lastErr = lErr
-			continue
+			return nil, lErr
 		}
 		if p := getActiveProtect(); p != nil {
 			if sc, sErr := udpConn.SyscallConn(); sErr == nil {
@@ -326,12 +340,59 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 			c.ServerName = host
 		}
 		c.NextProtos = []string{http3.NextProtoH3}
-		conn, qErr := quic.DialEarly(ctx, udpConn, udpAddr, c, quicCfg)
-		if qErr == nil {
-			return conn, nil
+		conn, qErr := quic.DialEarly(dCtx, udpConn, udpAddr, c, quicCfg)
+		if qErr != nil {
+			_ = udpConn.Close()
+			return nil, qErr
 		}
-		_ = udpConn.Close()
-		lastErr = qErr
+		return conn, nil
+	}
+
+	if len(ips) == 1 {
+		return dialSingleIP(ctx, ips[0])
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type h3Res struct {
+		conn quic.EarlyConnection
+		err  error
+	}
+	ch := make(chan h3Res, len(ips))
+	for _, ipStr := range ips {
+		go func(targetIP string) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					ch <- h3Res{err: fmt.Errorf("h3 dial panic: %v", rec)}
+				}
+			}()
+			c, dErr := dialSingleIP(raceCtx, targetIP)
+			select {
+			case ch <- h3Res{conn: c, err: dErr}:
+			default:
+				if c != nil {
+					_ = c.CloseWithError(0, "lost race")
+				}
+			}
+		}(ipStr)
+	}
+	var lastErr error
+	for range ips {
+		select {
+		case <-raceCtx.Done():
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, raceCtx.Err()
+		case r := <-ch:
+			if r.err == nil && r.conn != nil {
+				cancel()
+				return r.conn, nil
+			}
+			if r.err != nil {
+				lastErr = r.err
+			}
+		}
 	}
 	if lastErr != nil {
 		return nil, lastErr

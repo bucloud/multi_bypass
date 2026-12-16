@@ -218,7 +218,23 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 	return PureProbeResult{Proto: best.proto, RTTMs: best.rtt}, nil
 }
 
+func hashTargetIdx(target string, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	var h uint32 = 2166136261
+	for i := 0; i < len(target); i++ {
+		h ^= uint32(target[i])
+		h *= 16777619
+	}
+	return int(h % uint32(n))
+}
+
 func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
+	return newH2TransportPinned(tlsCfg, proxyHostPort, "")
+}
+
+func newH2TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string) *http2.Transport {
 	h2TLS := tlsCfg.Clone()
 	h2TLS.NextProtos = []string{"h2"}
 	return &http2.Transport{
@@ -230,7 +246,7 @@ func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 			if dialAddr == "" {
 				dialAddr = addr
 			}
-			raw, err := SmartDialContext(ctx, network, dialAddr)
+			raw, err := SmartDialContextPinned(ctx, network, dialAddr, preferredIP)
 			if err != nil {
 				return nil, err
 			}
@@ -250,6 +266,10 @@ func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 }
 
 func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTripper {
+	return newH3TransportPinned(tlsCfg, proxyHostPort, "")
+}
+
+func newH3TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string) *http3.RoundTripper {
 	h3TLS := tlsCfg.Clone()
 	h3TLS.NextProtos = []string{http3.NextProtoH3}
 	return &http3.RoundTripper{
@@ -267,6 +287,13 @@ func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTrippe
 			if h, _, e := net.SplitHostPort(dialAddr); e == nil && h != "" {
 				c.ServerName = h
 			}
+			if preferredIP != "" {
+				if _, port, e := net.SplitHostPort(dialAddr); e == nil {
+					if conn, qErr := SmartDialHTTP3(ctx, net.JoinHostPort(preferredIP, port), c, quicCfg); qErr == nil {
+						return conn, nil
+					}
+				}
+			}
 			return SmartDialHTTP3(ctx, dialAddr, c, quicCfg)
 		},
 	}
@@ -281,6 +308,9 @@ type PureProxyTunnel struct {
 	tlsCfg     *tls.Config
 	h2Tr       *http2.Transport
 	h3Tr       *http3.RoundTripper
+	h2Pool     []*http2.Transport
+	h3Pool     []*http3.RoundTripper
+	ips        []string
 	ep         *channel.Endpoint
 	stack      *stack.Stack
 	ctx        context.Context
@@ -339,10 +369,36 @@ func StartPureProxy(fallbackURL, authToken string, proto PureProto, insecureTLS 
 		ctx:       ctx,
 		cancel:    cancel,
 	}
+	var resolvedIPs []string
+	if h := u.Hostname(); h != "" && net.ParseIP(h) == nil {
+		rCtx, rCancel := context.WithTimeout(ctx, 3*time.Second)
+		if ips, rErr := ResolveHostMulti(rCtx, h); rErr == nil && len(ips) > 0 {
+			if len(ips) > 4 {
+				ips = ips[:4]
+			}
+			resolvedIPs = ips
+		}
+		rCancel()
+	}
+	pt.ips = resolvedIPs
 	if proto == PureProtoH2 {
-		pt.h2Tr = newH2Transport(tlsCfg, hostPort)
+		if len(resolvedIPs) > 1 {
+			for _, ip := range resolvedIPs {
+				pt.h2Pool = append(pt.h2Pool, newH2TransportPinned(tlsCfg, hostPort, ip))
+			}
+			pt.h2Tr = pt.h2Pool[0]
+		} else {
+			pt.h2Tr = newH2Transport(tlsCfg, hostPort)
+		}
 	} else if proto == PureProtoH3 {
-		pt.h3Tr = newH3Transport(tlsCfg, hostPort)
+		if len(resolvedIPs) > 1 {
+			for _, ip := range resolvedIPs {
+				pt.h3Pool = append(pt.h3Pool, newH3TransportPinned(tlsCfg, hostPort, ip))
+			}
+			pt.h3Tr = pt.h3Pool[0]
+		} else {
+			pt.h3Tr = newH3Transport(tlsCfg, hostPort)
+		}
 	}
 	pt.lastRxUnix.Store(time.Now().Unix())
 
@@ -459,8 +515,14 @@ func (p *PureProxyTunnel) bridgeViaWSS(local net.Conn, target string) {
 	bufBytes := cfg.WSBufferKB * 1024
 	wsTLS := p.tlsCfg.Clone()
 	wsTLS.NextProtos = []string{"http/1.1"}
+	prefIP := ""
+	if len(p.ips) > 0 {
+		prefIP = p.ips[hashTargetIdx(target, len(p.ips))]
+	}
 	dialer := websocket.Dialer{
-		NetDialContext:   SmartDialContext,
+		NetDialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			return SmartDialContextPinned(dCtx, network, addr, prefIP)
+		},
 		HandshakeTimeout: time.Duration(cfg.DialTimeoutSec) * time.Second,
 		ReadBufferSize:   bufBytes,
 		WriteBufferSize:  bufBytes,
@@ -536,9 +598,35 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 	var resp *http.Response
 	var err error
 	if useH3 {
-		resp, err = p.h3Tr.RoundTrip(req)
+		if len(p.h3Pool) > 1 {
+			start := hashTargetIdx(target, len(p.h3Pool))
+			for i := 0; i < len(p.h3Pool); i++ {
+				resp, err = p.h3Pool[(start+i)%len(p.h3Pool)].RoundTrip(req)
+				if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
+					break
+				}
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+			}
+		} else {
+			resp, err = p.h3Tr.RoundTrip(req)
+		}
 	} else {
-		resp, err = p.h2Tr.RoundTrip(req)
+		if len(p.h2Pool) > 1 {
+			start := hashTargetIdx(target, len(p.h2Pool))
+			for i := 0; i < len(p.h2Pool); i++ {
+				resp, err = p.h2Pool[(start+i)%len(p.h2Pool)].RoundTrip(req)
+				if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
+					break
+				}
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+			}
+		} else {
+			resp, err = p.h2Tr.RoundTrip(req)
+		}
 	}
 	if err != nil {
 		return
@@ -584,8 +672,18 @@ func (p *PureProxyTunnel) Close() {
 		if p.stack != nil {
 			p.stack.Close()
 		}
+		for _, tr := range p.h2Pool {
+			if tr != nil {
+				tr.CloseIdleConnections()
+			}
+		}
 		if p.h2Tr != nil {
 			p.h2Tr.CloseIdleConnections()
+		}
+		for _, tr := range p.h3Pool {
+			if tr != nil {
+				_ = tr.Close()
+			}
 		}
 		if p.h3Tr != nil {
 			_ = p.h3Tr.Close()

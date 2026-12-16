@@ -1,3 +1,7 @@
+## v0.1.6
+- **WG-over-WSS 多 IP 并发与会话复用**：服务端 `wg-wss-proxy` 新增 `X-Session-ID` 共享 UDP 会话池，多条 WSS 共用同一后端 `wg0` UDP 端口（零端点漂移）；客户端将多条 WSS 分散绑定到同族全部可用 IP 并发收发，并增加 4s 写超时剔除与自动重连补齐。
+- **纯代理多 IP Hash 连接池 & H3 并发竞速**：`PureProxy` 为 H2/H3/WSS 建立同族多 IP 连接池并按目标五元组 Hash 分流与失败自动顺延重试；`SmartDialHTTP3` 改为多 IP 并发 QUIC 竞速拨号。
+
 ## v0.1.5
 - **H2 / H3 纯代理与兜底探测修复**：修复 `CONNECT` 探测与转发中 `tls.Config.ServerName` 被目标地址（如 `1.1.1.1`）覆盖导致证书校验失败的问题；修复 `bridgeViaHTTPConnect` 连接池按目标域名隔离的问题，实现 H2/H3 单连接多路复用，并补充 H2 PING 保活与 H3 QUIC KeepAlive。
 - **状态统计与选路展示**：`StatsSnapshot` 实时回传内核节点罚分 `node_penalty`，并将纯代理模式流量计入兜底包统计。
