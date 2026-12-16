@@ -62,10 +62,13 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 		return PureProbeResult{}, fmt.Errorf("兜底地址格式错误: %w", err)
 	}
 	hostPort := u.Host
-	if !strings.Contains(hostPort, ":") {
+	if u.Port() == "" {
 		hostPort = net.JoinHostPort(u.Hostname(), "443")
 	}
 	baseTLS := buildFallbackTLSConfig(u, insecureTLS)
+	if h := u.Hostname(); h != "" {
+		baseTLS.ServerName = h
+	}
 
 	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -131,19 +134,14 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 		tr := newH2Transport(baseTLS, hostPort)
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, Timeout: timeout}
-		pr, pw := io.Pipe()
-		defer pr.Close()
-		defer pw.Close()
-
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Scheme: "https", Host: "1.1.1.1:443"},
+			URL:    &url.URL{Scheme: "https", Host: hostPort},
 			Host:   "1.1.1.1:443",
 			Header: http.Header{
 				"Proxy-Authorization": []string{"Bearer " + authToken},
 				"X-Pure-Probe":        []string{"1"},
 			},
-			Body: pr,
 		}
 		req = req.WithContext(pCtx)
 		resp, hErr := client.Do(req)
@@ -171,19 +169,14 @@ func ProbeBestPureProtocol(ctx context.Context, fallbackURL, authToken string, i
 		rt := newH3Transport(baseTLS, hostPort)
 		defer rt.Close()
 		client := &http.Client{Transport: rt, Timeout: timeout}
-		pr, pw := io.Pipe()
-		defer pr.Close()
-		defer pw.Close()
-
 		req := &http.Request{
 			Method: http.MethodConnect,
-			URL:    &url.URL{Scheme: "https", Host: "1.1.1.1:443"},
+			URL:    &url.URL{Scheme: "https", Host: hostPort},
 			Host:   "1.1.1.1:443",
 			Header: http.Header{
 				"Proxy-Authorization": []string{"Bearer " + authToken},
 				"X-Pure-Probe":        []string{"1"},
 			},
-			Body: pr,
 		}
 		req = req.WithContext(pCtx)
 		resp, qErr := client.Do(req)
@@ -241,10 +234,8 @@ func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 			}
 			c := cfg.Clone()
 			c.NextProtos = []string{"h2"}
-			if c.ServerName == "" {
-				if h, _, e := net.SplitHostPort(dialAddr); e == nil {
-					c.ServerName = h
-				}
+			if h, _, e := net.SplitHostPort(dialAddr); e == nil && h != "" {
+				c.ServerName = h
 			}
 			tlsConn := tls.Client(raw, c)
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
@@ -266,7 +257,11 @@ func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTrippe
 			if dialAddr == "" {
 				dialAddr = addr
 			}
-			return SmartDialHTTP3(ctx, dialAddr, cfg, quicCfg)
+			c := cfg.Clone()
+			if h, _, e := net.SplitHostPort(dialAddr); e == nil && h != "" {
+				c.ServerName = h
+			}
+			return SmartDialHTTP3(ctx, dialAddr, c, quicCfg)
 		},
 	}
 }
@@ -295,10 +290,13 @@ func StartPureProxy(fallbackURL, authToken string, proto PureProto, insecureTLS 
 		return nil, err
 	}
 	hostPort := u.Host
-	if !strings.Contains(hostPort, ":") {
+	if u.Port() == "" {
 		hostPort = net.JoinHostPort(u.Hostname(), "443")
 	}
 	tlsCfg := buildFallbackTLSConfig(u, insecureTLS)
+	if h := u.Hostname(); h != "" {
+		tlsCfg.ServerName = h
+	}
 	cfg := GetTuningConfig()
 	mtu := cfg.MTU
 	if mtu < 1200 {
@@ -522,7 +520,7 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 
 	req := &http.Request{
 		Method: http.MethodConnect,
-		URL:    &url.URL{Scheme: "https", Host: target},
+		URL:    &url.URL{Scheme: "https", Host: p.hostPort},
 		Host:   target,
 		Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
 		Body:   pr,
