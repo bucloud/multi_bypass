@@ -329,6 +329,11 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 		reqCopy := append([]byte(nil), ipPkt...)
 		dnsCopy := append([]byte(nil), dnsPayload...)
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[dns] direct async panic recovered: %v", rec)
+				}
+			}()
 			respPayload, err := d.forwardDNS(dnsCopy, d.directDNS)
 			if (err != nil || len(respPayload) == 0) && d.tunnelAllDNS {
 				respPayload, err = ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
@@ -343,6 +348,11 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 		reqCopy := append([]byte(nil), ipPkt...)
 		dnsCopy := append([]byte(nil), dnsPayload...)
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[dns] doh async panic recovered: %v", rec)
+				}
+			}()
 			respPayload, err := ResolveDNSWireOverHTTPS(context.Background(), dnsCopy, d.protect)
 			if err == nil && len(respPayload) > 0 {
 				d.learnDNSAnswers(respPayload)

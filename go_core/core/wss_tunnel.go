@@ -74,6 +74,12 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 	ch := make(chan dialRes, targetConns)
 	for i := 0; i < targetConns; i++ {
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[wss] dial panic recovered: %v", rec)
+					ch <- dialRes{err: errors.New("dial panic")}
+				}
+			}()
 			c, _, dErr := dialer.Dial(u.String(), hdr)
 			ch <- dialRes{c: c, err: dErr}
 		}()
@@ -118,6 +124,12 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 
 	// 本地 WireGuard UDP -> 共享发送队列
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				Logf("[wss] udp ReadFrom panic recovered: %v", rec)
+				wt.Close()
+			}
+		}()
 		buf := make([]byte, 2048)
 		for {
 			n, addr, rErr := wt.udpConn.ReadFrom(buf)
@@ -141,47 +153,108 @@ func StartWSSTunnel(h2FallbackURL, authToken string, insecureTLS bool, _ func([]
 		}
 	}()
 
-	// 每条 WSS 连接独立发送与接收协程
-	for idx, c := range conns {
-		connIdx := idx
-		ws := c
+	writeMus := make([]sync.Mutex, len(conns))
+	alive := make([]atomic.Bool, len(conns))
+	dropFns := make([]func(), len(conns))
+	for i := range conns {
+		alive[i].Store(true)
+		idx := i
+		wsConn := conns[i]
 		var dropOnce sync.Once
-		dropConn := func() {
+		dropFns[i] = func() {
 			dropOnce.Do(func() {
-				_ = ws.Close()
+				alive[idx].Store(false)
+				_ = wsConn.Close()
 				if wt.activeCnt.Add(-1) <= 0 {
 					wt.Close()
 				}
 			})
 		}
+	}
+
+	// 单主用发送调度协程（热备故障秒切，避免多连接导致服务端 wg0 端点频繁漂移）
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				Logf("[wss] tx dispatcher panic recovered: %v", rec)
+				wt.Close()
+			}
+		}()
+		primary := 0
+		for {
+			select {
+			case <-wt.done:
+				return
+			case pkt := <-wt.txChan:
+				sent := false
+				for attempt := 0; attempt < len(conns); attempt++ {
+					idx := (primary + attempt) % len(conns)
+					if !alive[idx].Load() {
+						continue
+					}
+					writeMus[idx].Lock()
+					_ = conns[idx].SetWriteDeadline(time.Now().Add(5 * time.Second))
+					wErr := conns[idx].WriteMessage(websocket.BinaryMessage, pkt)
+					writeMus[idx].Unlock()
+					if wErr == nil {
+						primary = idx
+						sent = true
+						break
+					}
+					dropFns[idx]()
+				}
+				if !sent && wt.IsClosed() {
+					return
+				}
+			}
+		}
+	}()
+
+	// 每条 WSS 连接独立保活与接收协程
+	for idx, c := range conns {
+		connIdx := idx
+		wsConn := c
+		dropConn := dropFns[idx]
 
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[wss#%d] ping panic recovered: %v", connIdx, rec)
+					dropConn()
+				}
+			}()
 			ticker := time.NewTicker(25 * time.Second)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-wt.done:
 					return
-				case pkt := <-wt.txChan:
-					if wErr := ws.WriteMessage(websocket.BinaryMessage, pkt); wErr != nil {
-						dropConn()
+				case <-ticker.C:
+					if !alive[connIdx].Load() {
 						return
 					}
-				case <-ticker.C:
-					_ = ws.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+					writeMus[connIdx].Lock()
+					_ = wsConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+					writeMus[connIdx].Unlock()
 				}
 			}
 		}()
 
 		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[wss#%d] rx panic recovered: %v", connIdx, rec)
+					dropConn()
+				}
+			}()
 			for {
-				msgType, data, rErr := ws.ReadMessage()
+				msgType, data, rErr := wsConn.ReadMessage()
 				if rErr != nil {
 					Logf("[wss#%d] 读流结束: %v", connIdx, rErr)
 					dropConn()
 					return
 				}
-				if msgType == websocket.BinaryMessage && len(data) > 0 {
+				if msgType == websocket.BinaryMessage && len(data) > 0 && !wt.closed.Load() {
 					wt.peerMu.RLock()
 					pa := wt.peerAddr
 					wt.peerMu.RUnlock()

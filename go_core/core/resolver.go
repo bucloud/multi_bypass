@@ -353,21 +353,34 @@ func ResolveDNSWireOverHTTPS(ctx context.Context, query []byte, protect ProtectF
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	dCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(dCtx, http.MethodPost, "https://1.1.1.1/dns-query", bytes.NewReader(query))
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for _, endpoint := range []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://223.5.5.5/dns-query"} {
+		dCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		req, err := http.NewRequestWithContext(dCtx, http.MethodPost, endpoint, bytes.NewReader(query))
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Content-Type", "application/dns-message")
+		req.Header.Set("Accept", "application/dns-message")
+		resp, err := sharedDoHClient().Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			continue
+		}
+		data, rErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		cancel()
+		if resp.StatusCode != http.StatusOK || rErr != nil || len(data) == 0 {
+			lastErr = fmt.Errorf("DoH %s HTTP %d: %v", endpoint, resp.StatusCode, rErr)
+			continue
+		}
+		return data, nil
 	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	resp, err := sharedDoHClient().Do(req)
-	if err != nil {
-		return nil, err
+	if lastErr != nil {
+		return nil, lastErr
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DoH HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return nil, errors.New("DoH 无响应")
 }
