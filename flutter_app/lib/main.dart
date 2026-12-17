@@ -251,6 +251,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _saveConfig() async {
+    try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('cf_url', _cfUrlCtrl.text.trim());
     await prefs.setString('api_token', _apiTokenCtrl.text.trim());
@@ -302,8 +303,10 @@ class _HomePageState extends State<HomePage> {
       };
     }
     await prefs.setString('node_prefs_json', jsonEncode(_nodePrefs));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('配置已保存到本地')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('保存配置失败: $e')));
+      }
     }
   }
 
