@@ -164,15 +164,16 @@ if command -v ufw >/dev/null 2>&1; then
   ufw allow 443/udp >/dev/null
   ufw allow 10810/tcp >/dev/null
   ufw allow 10810/udp >/dev/null
+  ufw allow 10811/udp >/dev/null
   ufw allow "${WG_PORT}/udp" >/dev/null
   ufw --force enable >/dev/null
 elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
-  for p in 80/tcp 443/tcp 443/udp 10810/tcp 10810/udp "${WG_PORT}/udp"; do
+  for p in 80/tcp 443/tcp 443/udp 10810/tcp 10810/udp 10811/udp "${WG_PORT}/udp"; do
     firewall-cmd --permanent --add-port="$p" >/dev/null || true
   done
   firewall-cmd --reload >/dev/null || true
 else
-  echo "未检测到 ufw/firewalld，跳过本机防火墙规则（请确保云安全组放行 80/tcp, 443/tcp+udp, 10810/tcp+udp, ${WG_PORT}/udp）"
+  echo "未检测到 ufw/firewalld，跳过本机防火墙规则（请确保云安全组放行 80/tcp, 443/tcp+udp, 10810/tcp+udp, 10811/udp, ${WG_PORT}/udp）"
 fi
 
 if systemctl is-active --quiet caddy; then
@@ -216,7 +217,7 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=${ENV_FILE}
-ExecStart=${PROXY_BIN} -listen \${PROXY_LISTEN} -http :80 -domain \${PROXY_DOMAIN} -wg \${PROXY_WG_TARGET} -token \${PROXY_TOKEN} -admin-token \${PROXY_ADMIN_TOKEN} -src-dir ${SRC_DIR}
+ExecStart=${PROXY_BIN} -listen \${PROXY_LISTEN} -http :80 -domain \${PROXY_DOMAIN} -wg \${PROXY_WG_TARGET} -kcp-listen :10811 -token \${PROXY_TOKEN} -admin-token \${PROXY_ADMIN_TOKEN} -src-dir ${SRC_DIR}
 Restart=always
 RestartSec=2
 LimitNOFILE=1048576

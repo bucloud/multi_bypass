@@ -59,8 +59,9 @@ func StartKCPTunnel(ctx context.Context, kcpEndpoint, authToken string) (*KCPTun
 	}
 	target := eps[0]
 
-	block := deriveKCPBlock(authToken)
-	sess, err := kcp.DialWithOptions(target, block, kcpDataShards, kcpParityShards)
+	// 内层 WireGuard 已提供端到端加密，外层 KCP 不再重复做 AES 加密
+	_ = authToken
+	sess, err := kcp.DialWithOptions(target, nil, kcpDataShards, kcpParityShards)
 	if err != nil {
 		return nil, fmt.Errorf("KCP 连接失败 %s: %w", target, err)
 	}

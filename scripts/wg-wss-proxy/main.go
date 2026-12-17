@@ -439,6 +439,7 @@ func main() {
 	cfIPv6 := flag.String("ipv6", "", "Optional manual IPv6 override for DNS registration (also reads CF_IPV6)")
 	cfToken := flag.String("cf-token", "", "Cloudflare API Token for DNS-01 auto-renew (also reads CF_API_TOKEN / CF_Token)")
 	wgTarget := flag.String("wg", "127.0.0.1:10808", "WireGuard UDP target")
+	kcpListen := flag.String("kcp-listen", ":10811", "Optional WG-over-KCP(+FEC) UDP listen address (set off to disable)")
 	token := flag.String("token", "", "Client Bearer auth token")
 	adminToken := flag.String("admin-token", "", "Independent Admin Bearer token for Worker/CLI")
 	wgIface := flag.String("wg-iface", "wg0", "WireGuard interface name")
@@ -598,6 +599,7 @@ func main() {
 		}
 	}()
 
-	log.Printf("Unified Go proxy started on %v (domain=%s wg=%s)", addrs, *domain, *wgTarget)
+	startKCPServer(rootCtx, *kcpListen, *wgTarget)
+	log.Printf("Unified Go proxy started on %v (domain=%s wg=%s kcp=%s)", addrs, *domain, *wgTarget, *kcpListen)
 	srvWG.Wait()
 }
