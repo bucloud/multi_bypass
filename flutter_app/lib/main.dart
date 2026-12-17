@@ -2430,7 +2430,7 @@ class _HomePageState extends State<HomePage> {
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
                         onPressed: () => setState(() {
-                          _mtuCtrl.text = '1380';
+                          _mtuCtrl.text = '1280';
                           _keepaliveCtrl.text = '25';
                           _wssConnsCtrl.text = '6';
                           _txQueueCtrl.text = '4096';

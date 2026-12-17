@@ -1,5 +1,6 @@
-## v0.1.8
-- **多方位网络质量检测与一键调优**：新增 `RunNetworkQualityCheck`（Go 内核 + Android/iOS/macOS/Windows/OHOS 全端桥接），在状态页提供「网络质量检测」按钮，一站式测量 **丢包率 (%)、延迟 (Avg/Min/Max RTT)、抖动 (Jitter ms) 与下载速率 (Mbps)**，并自动评级（`EXCELLENT / GOOD / FAIR / POOR / SEVERE`）、生成参数调整建议与支持 **「一键应用建议」**。
-- **弱网络协议增强（QUIC / HTTP/3 0-RTT & 优先加权）**：新增 `weak_net_boost`（「弱网增强」开关），启用后 `SmartDialHTTP3` 开启 **TLS 1.3 会话缓存 + QUIC 0-RTT**、10s 保活及大接收窗口（2MB/8MB 流控、8MB/16MB 连接流控），并在自动优选模式下对无队头阻塞的 `HTTP/3 (QUIC)` 优先加权，显著改善高丢包/高抖动弱网体验。
+## v0.1.9
+- **修复 WeakNetBoost 下选不出 QUIC / HTTP/3**：将 `weak_net_boost` 加权下沉至 `pureProtoScore()`，开启弱网增强后对无队头阻塞的 `HTTP/3 (QUIC)` 给予 `-300ms` 评分优待；并在 `SmartDialHTTP3` 日志中输出 `0rtt_allowed` 与 `did_resume` 状态，便于在 Debug 页确认命中情况。
+- **修复 WireGuard “包大小过大 / message too long”导致无法上网**：默认 MTU 调整为 WireGuard 官方跨网最稳妥值 **`1280`**，并在 `VirtualTUN.MTU()` 中钳制上限为 `1280`，防止外层封装（+60~80B）在蜂窝网/PPPoE/IPv6 上触发 `EMSGSIZE`。
+- **客户端集成 WG-over-KCP（+Reed-Solomon FEC 10/3）**：新增 `go_core/core/kcp_tunnel.go` 与 `NodeConfig.kcp_endpoint`。未配置 `kcp_endpoint` 或 VPS 侧暂未启用 KCP 服务时会自动超时跳过并无感回退到 WG / WG-over-WSS / Pure(H3/H2/WSS)，零副作用。
 
 > 完整历史变更见仓库 [`CHANGELOG.md`](https://github.com/bucloud/multi_bypass/blob/master/CHANGELOG.md)。

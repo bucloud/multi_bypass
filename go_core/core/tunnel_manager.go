@@ -33,6 +33,7 @@ type NodeConfig struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	WGEndpoints   []string `json:"wg_endpoints"`
+	KCPEndpoint   string   `json:"kcp_endpoint,omitempty"`
 	WGPublicKey   string   `json:"wg_pubkey"`
 	ClientPrivKey string   `json:"client_privkey"`
 	ClientIP      string   `json:"client_ip"`
@@ -79,6 +80,8 @@ type TunnelManager struct {
 	aliveEndpoints []string
 	wgTunnel       *WGTunnel
 	wssTunnel      *WSSTunnel
+	kcpTunnel      *KCPTunnel
+	useKCP         bool
 	pureProxy      *PureProxyTunnel
 	pureProto      PureProto
 	fastMode       atomic.Int32
@@ -143,6 +146,25 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		m.fastMode.Store(int32(ModePureProxy))
 		return nil
 	}
+	if m.activeMode == ModeHTTP2Fallback && m.useKCP && strings.TrimSpace(m.node.KCPEndpoint) != "" {
+		kt, err := StartKCPTunnel(context.Background(), m.node.KCPEndpoint, m.node.AuthToken)
+		if err != nil {
+			Logf("[mgr] StartKCPTunnel 失败，回退 WG-over-WSS: %v", err)
+		} else {
+			wg, wgErr := StartWGTunnel(m.node.ClientPrivKey, m.node.WGPublicKey, kt.LocalEndpoint(), onRx)
+			if wgErr != nil {
+				kt.Close()
+				Logf("[mgr] WG-over-KCP 启动失败，回退 WG-over-WSS: %v", wgErr)
+			} else {
+				m.kcpTunnel = kt
+				m.wgTunnel = wg
+				m.fastWG.Store(wg)
+				m.fastMode.Store(int32(ModeHTTP2Fallback))
+				m.activeEndpoint = m.node.KCPEndpoint + " [KCP+FEC]"
+				return nil
+			}
+		}
+	}
 	if m.activeMode == ModeHTTP2Fallback {
 		wt, err := StartWSSTunnel(m.node.H2Fallback, m.node.AuthToken, m.node.H2Insecure, nil)
 		if err != nil {
@@ -170,9 +192,11 @@ func (m *TunnelManager) Close() {
 	m.mu.Lock()
 	wg := m.wgTunnel
 	wss := m.wssTunnel
+	kcpT := m.kcpTunnel
 	pure := m.pureProxy
 	m.wgTunnel = nil
 	m.wssTunnel = nil
+	m.kcpTunnel = nil
 	m.pureProxy = nil
 	m.fastWG.Store(nil)
 	m.fastWSS.Store(nil)
@@ -183,6 +207,9 @@ func (m *TunnelManager) Close() {
 	}
 	if wss != nil {
 		wss.Close()
+	}
+	if kcpT != nil {
+		kcpT.Close()
 	}
 	if pure != nil {
 		pure.Close()
@@ -239,6 +266,7 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 		alive     []string
 		pureProto PureProto
 		label     string
+		useKCP    bool
 	}
 	var wgSync sync.WaitGroup
 	var mu sync.Mutex
@@ -257,6 +285,28 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 				cands = append(cands, cand{mode: ModeWireGuard, rtt: rtt, score: rtt, alive: alive, label: "WG"})
 			} else {
 				summary = append(summary, "WG=不可达")
+			}
+		}()
+	}
+
+	if strings.TrimSpace(m.node.KCPEndpoint) != "" {
+		wgSync.Add(1)
+		go func() {
+			defer wgSync.Done()
+			kCtx, kCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer kCancel()
+			rtt, err := ProbeKCP(kCtx, m.node)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				summary = append(summary, fmt.Sprintf("WG-over-KCP=%dms", rtt))
+				score := rtt + 15
+				if GetTuningConfig().WeakNetBoost {
+					score = rtt - 15
+				}
+				cands = append(cands, cand{mode: ModeHTTP2Fallback, rtt: rtt, score: score, label: "WG-over-KCP", useKCP: true})
+			} else {
+				summary = append(summary, "WG-over-KCP=不可达")
 			}
 		}()
 	}
@@ -316,7 +366,12 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 			m.aliveEndpoints = best.alive
 			m.activeEndpoint = best.alive[0]
 		case ModeHTTP2Fallback:
-			m.activeEndpoint = m.node.H2Fallback
+			m.useKCP = best.useKCP
+			if best.useKCP {
+				m.activeEndpoint = m.node.KCPEndpoint + " [KCP+FEC]"
+			} else {
+				m.activeEndpoint = m.node.H2Fallback
+			}
 			if m.stats != nil && len(m.node.WGEndpoints) > 0 {
 				m.stats.IncFallback()
 			}

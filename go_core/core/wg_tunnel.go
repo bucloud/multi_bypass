@@ -54,7 +54,14 @@ func NewVirtualTUN(onRx func([]byte)) *VirtualTUN {
 }
 
 func (v *VirtualTUN) File() *os.File           { return nil }
-func (v *VirtualTUN) MTU() (int, error)        { return GetTuningConfig().MTU, nil }
+func (v *VirtualTUN) MTU() (int, error) {
+	m := GetTuningConfig().MTU
+	if m <= 0 || m > 1280 {
+		// WireGuard 外层封装会增加 60~80B 开销（IPv4/IPv6 + UDP + WG 头），钳制在 1280 避免触发 EMSGSIZE/包大小过大
+		return 1280, nil
+	}
+	return m, nil
+}
 func (v *VirtualTUN) Name() (string, error)    { return "utun-wg", nil }
 func (v *VirtualTUN) Events() <-chan tun.Event { return v.events }
 func (v *VirtualTUN) BatchSize() int           { return 64 }

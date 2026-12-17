@@ -45,8 +45,13 @@ type PureProbeResult struct {
 }
 
 func pureProtoScore(proto PureProto, rttMs int64) int64 {
+	weak := GetTuningConfig().WeakNetBoost
 	switch proto {
 	case PureProtoH3:
+		if weak {
+			// 开启弱网增强时大幅优待无队头阻塞的 QUIC/HTTP3，避免因首包握手慢 20~200ms 而总被 H2 挤掉
+			return rttMs - 300
+		}
 		return rttMs
 	case PureProtoH2:
 		return rttMs + 10

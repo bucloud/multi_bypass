@@ -376,6 +376,7 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 			_ = udpConn.Close()
 			return nil, qErr
 		}
+		Logf("[h3] QUIC 已连接 %s (weak_net=%v, 0rtt_allowed=%v, did_resume=%v)", ipStr, GetTuningConfig().WeakNetBoost, qCfg.Allow0RTT, conn.ConnectionState().TLS.DidResume)
 		return conn, nil
 	}
 

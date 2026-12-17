@@ -20,7 +20,7 @@ type CoreTuningConfig struct {
 
 func DefaultTuningConfig() CoreTuningConfig {
 	return CoreTuningConfig{
-		MTU:               1380,
+		MTU:               1280,
 		WGKeepaliveSec:    25,
 		WSSConns:          6,
 		TxQueueSize:       4096,

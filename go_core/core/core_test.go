@@ -285,3 +285,13 @@ func TestApplyQualityRecommendations(t *testing.T) {
 		t.Fatalf("unexpected recommendation: %+v", rep.Recommended)
 	}
 }
+
+func TestPureProtoScoreWeakNetBoost(t *testing.T) {
+	_ = SetTuningConfigJSON(`{"weak_net_boost":true}`)
+	defer func() { _ = SetTuningConfigJSON(`{}`) }()
+	h3Score := pureProtoScore(PureProtoH3, 440)
+	h2Score := pureProtoScore(PureProtoH2, 230)
+	if h3Score >= h2Score {
+		t.Fatalf("expected H3 (%d) to beat H2 (%d) under weak_net_boost", h3Score, h2Score)
+	}
+}
