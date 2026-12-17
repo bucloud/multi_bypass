@@ -78,14 +78,23 @@ class VpnEngine {
 
     if (requireElevated) {
       if (Platform.isMacOS) {
-        final cmd =
-            'killall multivpn-core 2>/dev/null || true; nohup "${corePath.replaceAll('"', '\\"')}" -listen 127.0.0.1:17890 >/tmp/multivpn-core.log 2>&1 &';
+        String shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+        String asEscape(String s) => s.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+        final qPath = shQuote(corePath);
+        final shellCmd =
+            'killall multivpn-core 2>/dev/null || true; '
+            'sleep 0.2; '
+            'chmod +x $qPath 2>/dev/null || true; '
+            'xattr -d com.apple.quarantine $qPath 2>/dev/null || true; '
+            'rm -f /tmp/multivpn-core.log 2>/dev/null || true; '
+            'nohup $qPath -listen 127.0.0.1:17890 </dev/null >/tmp/multivpn-core.log 2>&1 &';
         final res = await Process.run('osascript', [
           '-e',
-          'do shell script "${cmd.replaceAll('"', '\\"')}" with administrator privileges',
+          'do shell script "${asEscape(shellCmd)}" with administrator privileges',
         ]);
         if (res.exitCode != 0) {
-          throw Exception('管理员授权取消或失败: ${res.stderr}');
+          final errMsg = '${res.stderr}'.trim();
+          throw Exception('管理员授权取消或失败: ${errMsg.isEmpty ? "exit ${res.exitCode}" : errMsg}');
         }
       } else if (Platform.isWindows) {
         final escaped = corePath.replaceAll("'", "''");
@@ -113,7 +122,19 @@ class VpnEngine {
         return;
       }
     }
-    throw Exception('桌面内核启动超时，请检查权限或端口 17890');
+    String logTail = '';
+    if (Platform.isMacOS) {
+      try {
+        final lf = File('/tmp/multivpn-core.log');
+        if (lf.existsSync()) {
+          final txt = lf.readAsStringSync().trim();
+          if (txt.isNotEmpty) {
+            logTail = '\n内核日志: ${txt.length > 300 ? txt.substring(txt.length - 300) : txt}';
+          }
+        }
+      } catch (_) {}
+    }
+    throw Exception('桌面内核启动超时，请检查权限或端口 17890$logTail');
   }
 
   Future<String> _desktopPost(String path, Map<String, dynamic> body, {bool requireElevated = false}) async {

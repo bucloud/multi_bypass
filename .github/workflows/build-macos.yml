@@ -44,7 +44,15 @@ jobs:
           APP_PATH=$(find build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n1)
           cp /tmp/multivpn-core "${APP_PATH}/Contents/Resources/multivpn-core"
           chmod +x "${APP_PATH}/Contents/Resources/multivpn-core"
-          (cd build/macos/Build/Products/Release && zip -qry "${GITHUB_WORKSPACE}/flutter_app/build/MultiChannelVPN-${VER_NAME}-macos.zip" "$(basename "$APP_PATH")")
+          # 先对内嵌内核单独签名，再对整个 .app 做 ad-hoc 深度重签并校验，避免破坏签名导致“已损坏”
+          codesign --force --sign - "${APP_PATH}/Contents/Resources/multivpn-core"
+          if [ -f macos/Runner/Release.entitlements ]; then
+            codesign --force --deep --sign - --entitlements macos/Runner/Release.entitlements "${APP_PATH}"
+          else
+            codesign --force --deep --sign - "${APP_PATH}"
+          fi
+          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
+          (cd build/macos/Build/Products/Release && ditto -c -k --sequesterRsrc --keepParent "$(basename "$APP_PATH")" "${GITHUB_WORKSPACE}/flutter_app/build/MultiChannelVPN-${VER_NAME}-macos.zip")
 
       - uses: actions/upload-artifact@v4
         with:
