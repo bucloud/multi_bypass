@@ -250,6 +250,9 @@ func (m *WGManager) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		if out, kErr := exec.Command("wg", "show", m.iface, "allowed-ips").Output(); kErr == nil {
 			for _, line := range strings.Split(string(out), "\n") {
 				fields := strings.Fields(line)
+				if len(fields) < 2 {
+					continue
+				}
 				for _, f := range fields[1:] {
 					if strings.HasPrefix(f, m.subnet4+".") {
 						ipPart := strings.Split(strings.TrimPrefix(f, m.subnet4+"."), "/")[0]
