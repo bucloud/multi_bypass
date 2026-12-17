@@ -38,6 +38,12 @@ import VpnCore
                     let res = MobileTestNode(nodeJson)
                     DispatchQueue.main.async { result(res) }
                 }
+            case "checkNetworkQuality":
+                let nodeJson = (call.arguments as? String) ?? "{}"
+                DispatchQueue.global().async {
+                    let res = MobileCheckNetworkQuality(nodeJson)
+                    DispatchQueue.main.async { result(res) }
+                }
             case "getNetworkInfo":
                 DispatchQueue.global().async {
                     let info = MobileGetDeviceNetworkInfoJSON()

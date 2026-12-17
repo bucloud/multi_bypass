@@ -216,6 +216,15 @@ class VpnEngine {
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> checkNetworkQuality(Map<String, dynamic> node) async {
+    if (isDesktop) {
+      final raw = await _desktopPost('/check_network_quality', {'node_json': jsonEncode(node)});
+      return jsonDecode(raw) as Map<String, dynamic>;
+    }
+    final raw = await _method.invokeMethod<String>('checkNetworkQuality', jsonEncode(node));
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> getStats() async {
     if (isDesktop) {
       try {

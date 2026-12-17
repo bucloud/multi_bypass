@@ -260,6 +260,17 @@ func main() {
 		_, _ = w.Write([]byte(core.TestNodeConnectivityJSON(ctx, body.NodeJSON)))
 	})
 
+	mux.HandleFunc("/check_network_quality", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			NodeJSON string `json:"node_json"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		ctx, c := context.WithTimeout(context.Background(), 20*time.Second)
+		defer c()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.RunNetworkQualityCheckJSON(ctx, body.NodeJSON)))
+	})
+
 	mux.HandleFunc("/rank_nodes", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			NodesJSON string `json:"nodes_json"`

@@ -188,6 +188,13 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(res) }
                         }.start()
                     }
+                    "checkNetworkQuality" -> {
+                        val nodeJson = call.arguments as? String ?: "{}"
+                        Thread {
+                            val res = Mobile.checkNetworkQuality(nodeJson)
+                            runOnUiThread { result.success(res) }
+                        }.start()
+                    }
                     "getStats" -> result.success(Mobile.getStatsJSON())
                     "getLogs" -> result.success(Mobile.getLogs())
                     "clearLogs" -> {

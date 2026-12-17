@@ -274,3 +274,14 @@ func TestResolveAndDedupeWGEndpoints(t *testing.T) {
 		t.Fatalf("unexpected endpoints: %v", eps)
 	}
 }
+
+func TestApplyQualityRecommendations(t *testing.T) {
+	rep := NetworkQualityReport{Sent: 6, Received: 4, LossPct: 33.3, AvgRTTMs: 320, JitterMs: 65}
+	applyQualityRecommendations(&rep)
+	if rep.Grade != "SEVERE" {
+		t.Fatalf("expected SEVERE grade, got %s", rep.Grade)
+	}
+	if !rep.Recommended.WeakNetBoost || rep.Recommended.MTU != 1280 || rep.Recommended.WSSConns < 8 {
+		t.Fatalf("unexpected recommendation: %+v", rep.Recommended)
+	}
+}

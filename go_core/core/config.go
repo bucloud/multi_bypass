@@ -15,6 +15,7 @@ type CoreTuningConfig struct {
 	DialTimeoutSec    int  `json:"dial_timeout_s"`
 	MaxLogMB          int  `json:"max_log_mb"`
 	LogTunnelFailures bool `json:"log_tunnel_failures"`
+	WeakNetBoost      bool `json:"weak_net_boost"`
 }
 
 func DefaultTuningConfig() CoreTuningConfig {
@@ -27,6 +28,7 @@ func DefaultTuningConfig() CoreTuningConfig {
 		DialTimeoutSec:    6,
 		MaxLogMB:          5,
 		LogTunnelFailures: false,
+		WeakNetBoost:      false,
 	}
 }
 
@@ -69,10 +71,10 @@ func SetTuningConfigJSON(raw string) error {
 	tuningMu.Lock()
 	tuningCfg = cfg.normalized()
 	tuningMu.Unlock()
-	Logf("[cfg] 已更新核心参数: mtu=%d keepalive=%ds wss_conns=%d tx_queue=%d ws_buf=%dKB timeout=%ds log=%dMB fail_log=%v",
+	Logf("[cfg] 已更新核心参数: mtu=%d keepalive=%ds wss_conns=%d tx_queue=%d ws_buf=%dKB timeout=%ds log=%dMB fail_log=%v weak_net=%v",
 		tuningCfg.MTU, tuningCfg.WGKeepaliveSec, tuningCfg.WSSConns,
 		tuningCfg.TxQueueSize, tuningCfg.WSBufferKB, tuningCfg.DialTimeoutSec,
-		tuningCfg.MaxLogMB, tuningCfg.LogTunnelFailures)
+		tuningCfg.MaxLogMB, tuningCfg.LogTunnelFailures, tuningCfg.WeakNetBoost)
 	return nil
 }
 

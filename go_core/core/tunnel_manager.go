@@ -290,7 +290,11 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 				if err == nil {
 					lbl := fmt.Sprintf("Pure(%s)", strings.ToUpper(string(res.Proto)))
 					summary = append(summary, fmt.Sprintf("%s=%dms", lbl, res.RTTMs))
-					cands = append(cands, cand{mode: ModePureProxy, rtt: res.RTTMs, score: res.RTTMs + 40, pureProto: res.Proto, label: lbl})
+					bonus := int64(40)
+					if GetTuningConfig().WeakNetBoost && res.Proto == PureProtoH3 {
+						bonus = -10
+					}
+					cands = append(cands, cand{mode: ModePureProxy, rtt: res.RTTMs, score: res.RTTMs + bonus, pureProto: res.Proto, label: lbl})
 				} else {
 					summary = append(summary, "Pure=不可达")
 				}

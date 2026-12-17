@@ -339,8 +339,39 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 		if c.ServerName == "" {
 			c.ServerName = host
 		}
+		if c.ClientSessionCache == nil {
+			c.ClientSessionCache = quicSessionCache
+		}
 		c.NextProtos = []string{http3.NextProtoH3}
-		conn, qErr := quic.DialEarly(dCtx, udpConn, udpAddr, c, quicCfg)
+		qCfg := quicCfg
+		if qCfg == nil {
+			qCfg = &quic.Config{}
+		} else {
+			cp := *qCfg
+			qCfg = &cp
+		}
+		if qCfg.KeepAlivePeriod == 0 {
+			qCfg.KeepAlivePeriod = 10 * time.Second
+		}
+		if qCfg.MaxIdleTimeout == 0 {
+			qCfg.MaxIdleTimeout = 30 * time.Second
+		}
+		if GetTuningConfig().WeakNetBoost {
+			qCfg.Allow0RTT = true
+			if qCfg.InitialStreamReceiveWindow == 0 {
+				qCfg.InitialStreamReceiveWindow = 2 * 1024 * 1024
+			}
+			if qCfg.InitialConnectionReceiveWindow == 0 {
+				qCfg.InitialConnectionReceiveWindow = 8 * 1024 * 1024
+			}
+			if qCfg.MaxStreamReceiveWindow == 0 {
+				qCfg.MaxStreamReceiveWindow = 8 * 1024 * 1024
+			}
+			if qCfg.MaxConnectionReceiveWindow == 0 {
+				qCfg.MaxConnectionReceiveWindow = 16 * 1024 * 1024
+			}
+		}
+		conn, qErr := quic.DialEarly(dCtx, udpConn, udpAddr, c, qCfg)
 		if qErr != nil {
 			_ = udpConn.Close()
 			return nil, qErr
@@ -400,6 +431,7 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 	return nil, fmt.Errorf("HTTP/3 连接失败 %s", addr)
 }
 
+var quicSessionCache = tls.NewLRUClientSessionCache(64)
 var dohSemaphore = make(chan struct{}, 16)
 var _ atomic.Bool
 

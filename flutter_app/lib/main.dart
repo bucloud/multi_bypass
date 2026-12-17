@@ -75,6 +75,8 @@ class _HomePageState extends State<HomePage> {
   bool _h2Insecure = false;
   bool _enableTunnelIpv6 = false;
   bool _logTunnelFailures = false;
+  bool _weakNetBoost = false;
+  bool _checkingQuality = false;
   String _deviceId = '';
   String _status = 'DISCONNECTED';
   String _detail = '';
@@ -111,6 +113,7 @@ class _HomePageState extends State<HomePage> {
         'dial_timeout_s': int.tryParse(_dialTimeoutCtrl.text.trim()) ?? 6,
         'max_log_mb': 5,
         'log_tunnel_failures': _logTunnelFailures,
+        'weak_net_boost': _weakNetBoost,
       };
   Map<String, Map<String, int>> _nodePrefs = {};
   final List<String> _appLogs = [];
@@ -226,6 +229,7 @@ class _HomePageState extends State<HomePage> {
       _keepaliveCtrl.text = (prefs.getInt('tune_keepalive') ?? 25).toString();
       _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 6).toString();
       _logTunnelFailures = prefs.getBool('tune_log_tunnel_failures') ?? false;
+      _weakNetBoost = prefs.getBool('tune_weak_net_boost') ?? false;
       _txQueueCtrl.text = (prefs.getInt('tune_tx_queue') ?? 4096).toString();
       _wsBufKbCtrl.text = (prefs.getInt('tune_ws_buf_kb') ?? 128).toString();
       _dialTimeoutCtrl.text = (prefs.getInt('tune_dial_timeout') ?? 6).toString();
@@ -288,6 +292,7 @@ class _HomePageState extends State<HomePage> {
     await prefs.setInt('tune_ws_buf_kb', tm['ws_buf_kb'] as int);
     await prefs.setInt('tune_dial_timeout', tm['dial_timeout_s'] as int);
     await prefs.setBool('tune_log_tunnel_failures', _logTunnelFailures);
+    await prefs.setBool('tune_weak_net_boost', _weakNetBoost);
     await _engine.setTuningConfig(tm);
     await _engine.setAutoNetworkConfig(
       enabled: _autoRuleEnabled,
@@ -581,6 +586,120 @@ class _HomePageState extends State<HomePage> {
     final res = await _engine.testNode(node);
     _addAppLog('测速完成: $res');
     setState(() => _testResult = res);
+  }
+
+  Future<void> _runNetworkQualityCheck() async {
+    final node = _buildEffectiveNode();
+    if (node == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('请先拉取节点或配置手动节点')));
+      }
+      return;
+    }
+    if (_checkingQuality) return;
+    setState(() => _checkingQuality = true);
+    _addAppLog('开始多方位网络质量检测: ${node['id']}');
+    Map<String, dynamic> rep = {};
+    try {
+      rep = await _engine.checkNetworkQuality(node);
+      _addAppLog('质量检测完成: grade=${rep['grade']} loss=${rep['loss_pct']}% rtt=${rep['avg_rtt_ms']}ms jitter=${rep['jitter_ms']}ms dl=${rep['download_mbps']}Mbps');
+    } catch (e) {
+      _addAppLog('质量检测失败: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('网络质量检测失败: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _checkingQuality = false);
+    }
+    if (!mounted || rep.isEmpty) return;
+
+    final grade = (rep['grade'] ?? 'FAIR').toString();
+    final gradeColor = grade == 'EXCELLENT' || grade == 'GOOD'
+        ? Colors.green
+        : grade == 'FAIR'
+            ? Colors.orange
+            : Colors.red;
+    final rec = (rep['recommended'] is Map) ? Map<String, dynamic>.from(rep['recommended'] as Map) : <String, dynamic>{};
+    final tips = (rep['tips'] is List) ? (rep['tips'] as List).map((e) => e.toString()).toList() : <String>[];
+    final recMode = (rep['rec_force_mode'] as num?)?.toInt() ?? 0;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.network_check, size: 20),
+            const SizedBox(width: 8),
+            const Text('网络质量检测', style: TextStyle(fontSize: 16)),
+            const Spacer(),
+            Chip(
+              visualDensity: VisualDensity.compact,
+              backgroundColor: gradeColor.withOpacity(0.15),
+              label: Text(grade, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: gradeColor)),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('目标: ${rep['target'] ?? '-'} (${rep['probe_method'] ?? '-'})', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Chip(visualDensity: VisualDensity.compact, label: Text('丢包: ${rep['loss_pct'] ?? 0}% (${rep['received'] ?? 0}/${rep['sent'] ?? 0})', style: const TextStyle(fontSize: 12))),
+                  Chip(visualDensity: VisualDensity.compact, label: Text('延迟: ${rep['avg_rtt_ms'] ?? -1}ms (Min ${rep['min_rtt_ms'] ?? -1} / Max ${rep['max_rtt_ms'] ?? -1})', style: const TextStyle(fontSize: 12))),
+                  Chip(visualDensity: VisualDensity.compact, label: Text('抖动: ${rep['jitter_ms'] ?? 0}ms', style: const TextStyle(fontSize: 12))),
+                  Chip(visualDensity: VisualDensity.compact, label: Text('下载: ${rep['download_mbps'] ?? 0} Mbps', style: const TextStyle(fontSize: 12))),
+                ],
+              ),
+              if (tips.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text('调优建议:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                ...tips.map((t) => Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text('• $t', style: const TextStyle(fontSize: 12)),
+                    )),
+              ],
+              if (rec.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '推荐参数: MTU=${rec['mtu']} / Keepalive=${rec['wg_keepalive']}s / WSS并发=${rec['wss_conns']} / WS缓冲=${rec['ws_buf_kb']}KB / 弱网增强=${rec['weak_net_boost'] == true ? "开" : "关"}',
+                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          if (rec.isNotEmpty)
+            FilledButton.icon(
+              icon: const Icon(Icons.auto_fix_high, size: 16),
+              label: const Text('一键应用建议'),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                setState(() {
+                  _mtuCtrl.text = '${rec['mtu'] ?? 1380}';
+                  _keepaliveCtrl.text = '${rec['wg_keepalive'] ?? 25}';
+                  _wssConnsCtrl.text = '${rec['wss_conns'] ?? 6}';
+                  _txQueueCtrl.text = '${rec['tx_queue'] ?? 4096}';
+                  _wsBufKbCtrl.text = '${rec['ws_buf_kb'] ?? 128}';
+                  _dialTimeoutCtrl.text = '${rec['dial_timeout_s'] ?? 6}';
+                  _weakNetBoost = rec['weak_net_boost'] == true;
+                  _forceMode = recMode;
+                });
+                await _saveConfig();
+                _addAppLog('已应用网络质量检测推荐参数');
+              },
+            ),
+        ],
+      ),
+    );
   }
 
   Map<String, String> _parseDnsRewrites() {
@@ -1426,6 +1545,15 @@ class _HomePageState extends State<HomePage> {
                       tooltip: '节点测速',
                       onPressed: _runNodeTest,
                       icon: const Icon(Icons.speed),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      tooltip: '网络质量检测',
+                      onPressed: _checkingQuality ? null : _runNetworkQualityCheck,
+                      icon: _checkingQuality
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.network_check),
                     ),
                   ],
                 ),
@@ -2277,6 +2405,16 @@ class _HomePageState extends State<HomePage> {
                       subtitle: const Text('关闭可防止无物理 IPv6 设备在 VPN 下走 IPv6 黑洞或卡顿', style: TextStyle(fontSize: 11)),
                       value: _enableTunnelIpv6,
                       onChanged: (v) => setState(() => _enableTunnelIpv6 = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('弱网增强（H3/QUIC 优先 + 0-RTT + 大接收窗口）', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text('高丢包/高抖动环境下优先选用 HTTP/3 无队头阻塞通道并启用 TLS 1.3 0-RTT', style: TextStyle(fontSize: 11)),
+                      value: _weakNetBoost,
+                      onChanged: (v) async {
+                        setState(() => _weakNetBoost = v);
+                        await _engine.setTuningConfig(_currentTuningMap());
+                      },
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,

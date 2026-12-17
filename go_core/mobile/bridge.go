@@ -54,6 +54,12 @@ func TestNode(nodeJSON string) string {
 	return core.TestNodeConnectivityJSON(ctx, nodeJSON)
 }
 
+func CheckNetworkQuality(nodeJSON string) string {
+	ctx, c := context.WithTimeout(context.Background(), 20*time.Second)
+	defer c()
+	return core.RunNetworkQualityCheckJSON(ctx, nodeJSON)
+}
+
 func GetStatsJSON() string {
 	mu.Lock()
 	s := stats

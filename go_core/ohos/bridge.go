@@ -147,6 +147,13 @@ func TestOhosNode(nodeJSON *C.char) *C.char {
 	return C.CString(core.TestNodeConnectivityJSON(ctx, C.GoString(nodeJSON)))
 }
 
+//export CheckOhosNetworkQuality
+func CheckOhosNetworkQuality(nodeJSON *C.char) *C.char {
+	ctx, c := context.WithTimeout(context.Background(), 20*time.Second)
+	defer c()
+	return C.CString(core.RunNetworkQualityCheckJSON(ctx, C.GoString(nodeJSON)))
+}
+
 //export GetOhosStatsJSON
 func GetOhosStatsJSON() *C.char {
 	ohosMu.Lock()
