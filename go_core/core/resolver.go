@@ -153,6 +153,15 @@ func SmartDialContext(ctx context.Context, network, addr string) (net.Conn, erro
 	ch := make(chan dialRes, len(ips))
 	for _, ip := range ips {
 		go func(targetIP string) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					Logf("[dns] SmartDialContext panic recovered (%s): %v", targetIP, rec)
+					select {
+					case ch <- dialRes{err: fmt.Errorf("dial panic: %v", rec)}:
+					default:
+					}
+				}
+			}()
 			d := protectedDialer(timeout, nil)
 			c, dErr := d.DialContext(raceCtx, network, net.JoinHostPort(targetIP, port))
 			select {
@@ -376,7 +385,13 @@ func SmartDialHTTP3(ctx context.Context, addr string, tlsCfg *tls.Config, quicCf
 			_ = udpConn.Close()
 			return nil, qErr
 		}
-		Logf("[h3] QUIC 已连接 %s (weak_net=%v, 0rtt_allowed=%v, did_resume=%v)", ipStr, GetTuningConfig().WeakNetBoost, qCfg.Allow0RTT, conn.ConnectionState().TLS.DidResume)
+		didResume := false
+		select {
+		case <-conn.HandshakeComplete():
+			didResume = conn.ConnectionState().TLS.DidResume
+		default:
+		}
+		Logf("[h3] QUIC 已连接 %s (weak_net=%v, 0rtt_allowed=%v, did_resume=%v)", ipStr, GetTuningConfig().WeakNetBoost, qCfg.Allow0RTT, didResume)
 		return conn, nil
 	}
 

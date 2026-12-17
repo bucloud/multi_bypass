@@ -240,7 +240,12 @@ func newH2Transport(tlsCfg *tls.Config, proxyHostPort string) *http2.Transport {
 }
 
 func newH2TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string) *http2.Transport {
-	h2TLS := tlsCfg.Clone()
+	var h2TLS *tls.Config
+	if tlsCfg != nil {
+		h2TLS = tlsCfg.Clone()
+	} else {
+		h2TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 	h2TLS.NextProtos = []string{"h2"}
 	return &http2.Transport{
 		TLSClientConfig: h2TLS,
@@ -255,7 +260,14 @@ func newH2TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string)
 			if err != nil {
 				return nil, err
 			}
-			c := cfg.Clone()
+			var c *tls.Config
+			if cfg != nil {
+				c = cfg.Clone()
+			} else if h2TLS != nil {
+				c = h2TLS.Clone()
+			} else {
+				c = &tls.Config{MinVersion: tls.VersionTLS12}
+			}
 			c.NextProtos = []string{"h2"}
 			if h, _, e := net.SplitHostPort(dialAddr); e == nil && h != "" {
 				c.ServerName = h
@@ -275,7 +287,12 @@ func newH3Transport(tlsCfg *tls.Config, proxyHostPort string) *http3.RoundTrippe
 }
 
 func newH3TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string) *http3.RoundTripper {
-	h3TLS := tlsCfg.Clone()
+	var h3TLS *tls.Config
+	if tlsCfg != nil {
+		h3TLS = tlsCfg.Clone()
+	} else {
+		h3TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 	h3TLS.NextProtos = []string{http3.NextProtoH3}
 	return &http3.RoundTripper{
 		TLSClientConfig: h3TLS,
@@ -288,7 +305,14 @@ func newH3TransportPinned(tlsCfg *tls.Config, proxyHostPort, preferredIP string)
 			if dialAddr == "" {
 				dialAddr = addr
 			}
-			c := cfg.Clone()
+			var c *tls.Config
+			if cfg != nil {
+				c = cfg.Clone()
+			} else if h3TLS != nil {
+				c = h3TLS.Clone()
+			} else {
+				c = &tls.Config{MinVersion: tls.VersionTLS12}
+			}
 			if h, _, e := net.SplitHostPort(dialAddr); e == nil && h != "" {
 				c.ServerName = h
 			}
@@ -590,53 +614,82 @@ func (p *PureProxyTunnel) bridgeViaWSS(local net.Conn, target string) {
 }
 
 func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, useH3 bool) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
-	req := &http.Request{
-		Method: http.MethodConnect,
-		URL:    &url.URL{Scheme: "https", Host: p.hostPort},
-		Host:   target,
-		Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
-		Body:   pr,
+	if p == nil || p.closed.Load() {
+		return
 	}
-	req = req.WithContext(p.ctx)
-
+	var pr *io.PipeReader
+	var pw *io.PipeWriter
 	var resp *http.Response
 	var err error
+
+	attempt := func(rt http.RoundTripper) (*http.Response, error) {
+		if rt == nil {
+			return nil, errors.New("transport is nil")
+		}
+		if pr != nil {
+			_ = pr.Close()
+		}
+		if pw != nil {
+			_ = pw.Close()
+		}
+		pr, pw = io.Pipe()
+		req := &http.Request{
+			Method: http.MethodConnect,
+			URL:    &url.URL{Scheme: "https", Host: p.hostPort},
+			Host:   target,
+			Header: http.Header{"Proxy-Authorization": []string{"Bearer " + p.authToken}},
+			Body:   pr,
+		}
+		req = req.WithContext(p.ctx)
+		return rt.RoundTrip(req)
+	}
+
+	defer func() {
+		if pr != nil {
+			_ = pr.Close()
+		}
+		if pw != nil {
+			_ = pw.Close()
+		}
+	}()
+
 	if useH3 {
 		if len(p.h3Pool) > 1 {
 			start := hashTargetIdx(target, len(p.h3Pool))
 			for i := 0; i < len(p.h3Pool); i++ {
-				resp, err = p.h3Pool[(start+i)%len(p.h3Pool)].RoundTrip(req)
+				resp, err = attempt(p.h3Pool[(start+i)%len(p.h3Pool)])
 				if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 					break
 				}
 				if resp != nil && resp.Body != nil {
 					_ = resp.Body.Close()
+					resp = nil
 				}
 			}
 		} else {
-			resp, err = p.h3Tr.RoundTrip(req)
+			resp, err = attempt(p.h3Tr)
 		}
 	} else {
 		if len(p.h2Pool) > 1 {
 			start := hashTargetIdx(target, len(p.h2Pool))
 			for i := 0; i < len(p.h2Pool); i++ {
-				resp, err = p.h2Pool[(start+i)%len(p.h2Pool)].RoundTrip(req)
+				resp, err = attempt(p.h2Pool[(start+i)%len(p.h2Pool)])
 				if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 					break
 				}
 				if resp != nil && resp.Body != nil {
 					_ = resp.Body.Close()
+					resp = nil
 				}
 			}
 		} else {
-			resp, err = p.h2Tr.RoundTrip(req)
+			resp, err = attempt(p.h2Tr)
 		}
 	}
-	if err != nil {
+	if err != nil || resp == nil || resp.Body == nil {
+		if err == nil {
+			err = errors.New("empty response")
+		}
 		if GetTuningConfig().LogTunnelFailures {
 			protoLabel := "h2"
 			if useH3 {
@@ -663,12 +716,22 @@ func (p *PureProxyTunnel) bridgeViaHTTPConnect(local net.Conn, target string, us
 	go func() {
 		defer wg.Done()
 		defer pw.Close()
+		defer func() {
+			if rec := recover(); rec != nil {
+				Logf("[pure-http] tx panic recovered (%s): %v", target, rec)
+			}
+		}()
 		_, _ = io.Copy(pw, local)
 	}()
 	go func() {
 		defer wg.Done()
 		defer local.Close()
 		defer resp.Body.Close()
+		defer func() {
+			if rec := recover(); rec != nil {
+				Logf("[pure-http] rx panic recovered (%s): %v", target, rec)
+			}
+		}()
 		_, _ = io.Copy(local, resp.Body)
 	}()
 	wg.Wait()

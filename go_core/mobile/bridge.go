@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"runtime/debug"
 	"sync"
 	"syscall"
@@ -111,7 +112,13 @@ func StopVPN() {
 	}
 }
 
-func PrecheckConnection(nodeJSON string, forceMode int32) string {
+func PrecheckConnection(nodeJSON string, forceMode int32) (errMsg string) {
+	defer func() {
+		if r := recover(); r != nil {
+			core.Logf("[bridge] PrecheckConnection panic: %v\n%s", r, string(debug.Stack()))
+			errMsg = fmt.Sprintf("通道预检异常: %v", r)
+		}
+	}()
 	var node core.NodeConfig
 	if err := json.Unmarshal([]byte(nodeJSON), &node); err != nil {
 		return "节点 JSON 解析失败: " + err.Error()
@@ -140,7 +147,18 @@ func closeRawFd(fd int) {
 	}
 }
 
-func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.ForceMode, bridge PlatformBridge) error {
+func startEngine(tunFd int, nodeJSON string, whitelistJSON string, force core.ForceMode, bridge PlatformBridge) (retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			core.Logf("[bridge] startEngine panic: %v\n%s", r, string(debug.Stack()))
+			closeRawFd(tunFd)
+			msg := fmt.Sprintf("内核启动异常: %v", r)
+			if bridge != nil {
+				bridge.OnStateChanged("ERROR", msg)
+			}
+			retErr = fmt.Errorf("%s", msg)
+		}
+	}()
 	// 先无死锁停止旧实例
 	StopVPN()
 
