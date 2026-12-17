@@ -1505,6 +1505,7 @@ class _HomePageState extends State<HomePage> {
                         PopupMenuItem(value: 1, child: Text('强制 WireGuard', style: TextStyle(fontSize: 13))),
                         PopupMenuItem(value: 2, child: Text('强制 WG-over-WSS', style: TextStyle(fontSize: 13))),
                         PopupMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)', style: TextStyle(fontSize: 13))),
+                        PopupMenuItem(value: 4, child: Text('强制 WG-over-KCP (FEC)', style: TextStyle(fontSize: 13))),
                       ],
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1524,7 +1525,9 @@ class _HomePageState extends State<HomePage> {
                                       ? '强制 WG'
                                       : _forceMode == 2
                                           ? 'WG-over-WSS'
-                                          : '纯代理',
+                                          : _forceMode == 4
+                                              ? 'WG-over-KCP'
+                                              : '纯代理',
                               style: const TextStyle(fontSize: 12),
                             ),
                             const Icon(Icons.arrow_drop_down, size: 16),

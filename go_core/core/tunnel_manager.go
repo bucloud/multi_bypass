@@ -27,6 +27,7 @@ const (
 	ForceWireGuard
 	ForceHTTP2
 	ForcePureProxy
+	ForceKCP
 )
 
 type NodeConfig struct {
@@ -241,6 +242,27 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 		}
 		m.activeMode = ModeFailed
 		return ModeFailed, fmt.Errorf("强制 WireGuard 模式失败: node=%s", m.node.ID)
+	}
+
+	if m.forceMode == ForceKCP {
+		if strings.TrimSpace(m.node.KCPEndpoint) == "" {
+			m.activeMode = ModeFailed
+			return ModeFailed, errors.New("强制 WG-over-KCP 失败: 节点未配置 kcp_endpoint")
+		}
+		kCtx, kCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer kCancel()
+		rtt, err := ProbeKCP(kCtx, m.node)
+		if err != nil {
+			Logf("[probe] 强制 WG-over-KCP 失败: %v", err)
+			m.activeMode = ModeFailed
+			return ModeFailed, fmt.Errorf("强制 WG-over-KCP 失败: %w", err)
+		}
+		m.activeMode = ModeHTTP2Fallback
+		m.useKCP = true
+		m.activeEndpoint = m.node.KCPEndpoint + " [KCP+FEC]"
+		m.lastRttMs = rtt
+		Logf("[probe] 强制 WG-over-KCP 就绪: %s (rtt=%dms)", m.node.KCPEndpoint, rtt)
+		return ModeHTTP2Fallback, nil
 	}
 
 	if m.forceMode == ForceHTTP2 {
