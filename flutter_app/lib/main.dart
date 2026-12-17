@@ -1320,7 +1320,10 @@ class _HomePageState extends State<HomePage> {
                     if (!_useManualNode)
                       PopupMenuButton<Map>(
                         tooltip: '切换目标节点',
+                        onOpened: () => FocusManager.instance.primaryFocus?.unfocus(),
+                        onCanceled: () => FocusManager.instance.primaryFocus?.unfocus(),
                         onSelected: (v) async {
+                          FocusManager.instance.primaryFocus?.unfocus();
                           setState(() {
                             _selectedNode = v;
                             _nodePriorityCtrl.text = '${v['priority'] ?? 100}';
@@ -1368,7 +1371,10 @@ class _HomePageState extends State<HomePage> {
                       ),
                     PopupMenuButton<int>(
                       tooltip: '切换通道模式',
+                      onOpened: () => FocusManager.instance.primaryFocus?.unfocus(),
+                      onCanceled: () => FocusManager.instance.primaryFocus?.unfocus(),
                       onSelected: (v) async {
+                        FocusManager.instance.primaryFocus?.unfocus();
                         setState(() => _forceMode = v);
                         await _saveConfig();
                       },
@@ -2556,7 +2562,10 @@ class _HomePageState extends State<HomePage> {
                   children: [
                     NavigationRail(
                       selectedIndex: _tabIndex,
-                      onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                      onDestinationSelected: (i) {
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        setState(() => _tabIndex = i);
+                      },
                       labelType: NavigationRailLabelType.all,
                       destinations: const [
                         NavigationRailDestination(icon: Icon(Icons.dashboard), label: Text('状态')),
@@ -2574,7 +2583,10 @@ class _HomePageState extends State<HomePage> {
               ? null
               : NavigationBar(
                   selectedIndex: _tabIndex,
-                  onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                  onDestinationSelected: (i) {
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        setState(() => _tabIndex = i);
+                      },
                   destinations: const [
                     NavigationDestination(icon: Icon(Icons.dashboard), label: '状态'),
                     NavigationDestination(icon: Icon(Icons.alt_route), label: '路由'),
