@@ -1,7 +1,7 @@
-# v0.1.12
+# v0.1.13
 
 ## 新功能
-- **局域网共享代理（增强版）**：同端口（默认 `10809`）混合支持 **HTTP / HTTPS CONNECT / SOCKS4 / SOCKS4a / SOCKS5（TCP + UDP ASSOCIATE）**，内置 **`/proxy.pac` 自动配置服务**（自动绕过局域网及 `DIRECT` 规则）与 **`multivpn.local` mDNS 广播**，无需额外桥接 App 即可将本机 VPN 隧道共享给 PC、Mac、Switch、PS5、iOS 等同局域网设备。
-- **鉴权与访问控制**：支持 HTTP Basic / SOCKS5 RFC 1929 / SOCKS4 用户名密码鉴权、客户端 IP/CIDR 白名单、内网 SSRF 防护开关、多网卡绑定（`0.0.0.0` / `::` / `127.0.0.1` / Wi-Fi / 热点）与路由模式切换（智能跟随 VPN / 强制隧道 / 仅分享直连）。
-- **自定义路由规则与热更新**：支持 `PROXY` / `DIRECT` / `BLOCK` / `REDIRECT`（含通配符域名与 `host:port`），无需重启连接即时生效。
-- **实时诊断与流量图**：内置上下行实时速率/峰值曲线图、活跃连接列表、200 条诊断历史及一键导出 JSON。
+- **内置上游代理模式（Tun2Socks / Tun2Http 全局接管）**：无需安装第三方工具，本机（macOS / Windows / Android / iOS）可直接将模式切换为 **`上游代理 Tun2Proxy (全局)`**（`mode=5`），填入另一台设备的 `socks5://<IP>:10809` 或 `http://...`，即可通过本 App 的 TUN 虚拟网卡让 SSH、浏览器、curl 等全系统流量全局走上游代理。
+- **DNS 解析模式与自定义 DNS 服务器**：
+  - 新增 **`本地 DNS 解析（默认）`** 与 **`远程 DNS 解析（防泄露 / 避免被分流到 .cn）`** 切换开关。
+  - 新增自定义 DNS 输入框（如 `8.8.8.8`），并将 Android / iOS / Windows 隧道与 Go 核心兜底 DNS 默认值从写死的 `1.1.1.1` 调整为优先使用用户自定义 DNS 或 `8.8.8.8`，解决 Google 频繁跳转到 `.cn` 的问题。

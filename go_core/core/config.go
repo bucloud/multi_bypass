@@ -15,7 +15,9 @@ type CoreTuningConfig struct {
 	DialTimeoutSec    int  `json:"dial_timeout_s"`
 	MaxLogMB          int  `json:"max_log_mb"`
 	LogTunnelFailures bool `json:"log_tunnel_failures"`
-	WeakNetBoost      bool `json:"weak_net_boost"`
+	WeakNetBoost      bool   `json:"weak_net_boost"`
+	DNSMode           string `json:"dns_mode"`
+	CustomDNS         string `json:"custom_dns"`
 }
 
 func DefaultTuningConfig() CoreTuningConfig {
@@ -29,6 +31,8 @@ func DefaultTuningConfig() CoreTuningConfig {
 		MaxLogMB:          5,
 		LogTunnelFailures: false,
 		WeakNetBoost:      false,
+		DNSMode:           "local",
+		CustomDNS:         "",
 	}
 }
 
@@ -54,6 +58,9 @@ func (c CoreTuningConfig) normalized() CoreTuningConfig {
 	}
 	if c.MaxLogMB < 1 || c.MaxLogMB > 50 {
 		c.MaxLogMB = def.MaxLogMB
+	}
+	if c.DNSMode != "remote" {
+		c.DNSMode = "local"
 	}
 	return c
 }

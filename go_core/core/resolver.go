@@ -220,7 +220,14 @@ func ResolveHostMulti(ctx context.Context, host string) ([]string, error) {
 		}
 	}
 
-	for _, dnsServer := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
+	dnsServers := []string{"8.8.8.8:53", "1.1.1.1:53"}
+	if cd := strings.TrimSpace(GetTuningConfig().CustomDNS); cd != "" {
+		if _, _, err := net.SplitHostPort(cd); err != nil {
+			cd = net.JoinHostPort(strings.Trim(cd, "[]"), "53")
+		}
+		dnsServers = append([]string{cd}, dnsServers...)
+	}
+	for _, dnsServer := range dnsServers {
 		r := &net.Resolver{
 			PreferGo: true,
 			Dial: func(dCtx context.Context, network, address string) (net.Conn, error) {
@@ -463,7 +470,7 @@ func ResolveDNSWireOverHTTPS(ctx context.Context, query []byte, protect ProtectF
 		return nil, ctx.Err()
 	}
 	var lastErr error
-	for _, endpoint := range []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://223.5.5.5/dns-query"} {
+	for _, endpoint := range []string{"https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query"} {
 		dCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		req, err := http.NewRequestWithContext(dCtx, http.MethodPost, endpoint, bytes.NewReader(query))
 		if err != nil {

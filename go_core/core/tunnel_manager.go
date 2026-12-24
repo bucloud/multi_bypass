@@ -28,6 +28,7 @@ const (
 	ForceHTTP2
 	ForcePureProxy
 	ForceKCP
+	ForceUpstream
 )
 
 type NodeConfig struct {
@@ -35,6 +36,7 @@ type NodeConfig struct {
 	Name          string   `json:"name"`
 	WGEndpoints   []string `json:"wg_endpoints"`
 	KCPEndpoint   string   `json:"kcp_endpoint,omitempty"`
+	UpstreamProxy string   `json:"upstream_proxy,omitempty"`
 	WGPublicKey   string   `json:"wg_pubkey"`
 	ClientPrivKey string   `json:"client_privkey"`
 	ClientIP      string   `json:"client_ip"`
@@ -134,6 +136,17 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		m.fastWG.Store(wg)
 		m.fastMode.Store(int32(ModeWireGuard))
 		m.activeEndpoint = m.aliveEndpoints[0]
+		return nil
+	}
+	if m.activeMode == ModePureProxy && m.pureProto == PureProtoUpstream {
+		pt, err := StartUpstreamProxyTunnel(m.node.UpstreamProxy, onRx)
+		if err != nil {
+			Logf("[mgr] StartUpstreamProxyTunnel 失败: %v", err)
+			return err
+		}
+		m.pureProxy = pt
+		m.fastPure.Store(pt)
+		m.fastMode.Store(int32(ModePureProxy))
 		return nil
 	}
 	if m.activeMode == ModePureProxy {
@@ -242,6 +255,27 @@ func (m *TunnelManager) ConnectWithFallback(ctx context.Context) (ChannelMode, e
 		}
 		m.activeMode = ModeFailed
 		return ModeFailed, fmt.Errorf("强制 WireGuard 模式失败: node=%s", m.node.ID)
+	}
+
+	if m.forceMode == ForceUpstream {
+		if strings.TrimSpace(m.node.UpstreamProxy) == "" {
+			m.activeMode = ModeFailed
+			return ModeFailed, errors.New("上游代理模式失败: 未配置 upstream_proxy")
+		}
+		uCtx, uCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer uCancel()
+		rtt, err := ProbeUpstreamProxy(uCtx, m.node.UpstreamProxy)
+		if err != nil {
+			Logf("[probe] 上游代理探测失败: %v", err)
+			m.activeMode = ModeFailed
+			return ModeFailed, fmt.Errorf("上游代理探测失败: %w", err)
+		}
+		m.activeMode = ModePureProxy
+		m.pureProto = PureProtoUpstream
+		m.activeEndpoint = m.node.UpstreamProxy + " [Tun2Proxy]"
+		m.lastRttMs = rtt
+		Logf("[probe] 上游代理模式就绪: %s (rtt=%dms)", m.node.UpstreamProxy, rtt)
+		return ModePureProxy, nil
 	}
 
 	if m.forceMode == ForceKCP {

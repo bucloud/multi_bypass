@@ -105,12 +105,12 @@ class MultiChannelVpnService : VpnService(), PlatformBridge {
                 .setMtu(mtu)
                 .addAddress(clientIp, 24)
                 .addRoute("0.0.0.0", 0)
-                .addDnsServer("1.1.1.1")
+                .addDnsServer(try { val d = org.json.JSONObject(nodeJson).optString("custom_dns", "").trim(); if (d.isNotEmpty()) d else "8.8.8.8" } catch (_: Exception) { "8.8.8.8" })
             if (clientIpv6.isNotEmpty()) {
                 try {
                     builder.addAddress(clientIpv6, prefixV6)
                     builder.addRoute("::", 0)
-                    builder.addDnsServer("2606:4700:4700::1111")
+                    builder.addDnsServer("2001:4860:4860::8888")
                 } catch (_: Exception) {}
             }
 

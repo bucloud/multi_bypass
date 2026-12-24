@@ -7,6 +7,8 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+
+	"multi-vpn/core"
 )
 
 func defaultTUNName() string { return "MultiChannelVPN" }
@@ -46,7 +48,7 @@ func configureTUNNetwork(iface, clientIPv4, clientIPv6 string, mtu int, bypassIP
 	_ = exec.Command("netsh", "interface", "ipv4", "set", "subinterface", iface,
 		fmt.Sprintf("mtu=%d", mtu), "store=active").Run()
 	_ = exec.Command("netsh", "interface", "ipv4", "set", "dnsservers",
-		fmt.Sprintf("name=%s", iface), "static", "1.1.1.1", "primary").Run()
+		fmt.Sprintf("name=%s", iface), "static", func() string { if cd := core.GetTuningConfig().CustomDNS; cd != "" { return cd }; return "8.8.8.8" }(), "primary").Run()
 
 	gw, _ := windowsDefaultRoute()
 	tunIdx := windowsIfaceIndex(iface)

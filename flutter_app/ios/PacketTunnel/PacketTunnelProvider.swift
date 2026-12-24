@@ -41,9 +41,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
             ipv6.includedRoutes = [NEIPv6Route.default()]
             ipv6.excludedRoutes = excludedCIDRs.compactMap { parseCIDRv6($0) }
             settings.ipv6Settings = ipv6
-            settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1", "2606:4700:4700::1111"])
+            settings.dnsSettings = NEDNSSettings(servers: ["8.8.8.8", "2001:4860:4860::8888"])
         } else {
-            settings.dnsSettings = NEDNSSettings(servers: ["1.1.1.1"])
+            settings.dnsSettings = NEDNSSettings(servers: ["8.8.8.8"])
         }
         settings.mtu = NSNumber(value: tunMtu)
 

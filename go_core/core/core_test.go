@@ -375,3 +375,21 @@ func TestNormalizeKCPEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestParseUpstreamProxyURL(t *testing.T) {
+	up, err := parseUpstreamProxyURL("192.168.1.23:10809")
+	if err != nil || up.scheme != "socks5" || up.addr != "192.168.1.23:10809" {
+		t.Fatalf("unexpected bare upstream: %+v err=%v", up, err)
+	}
+	up2, err := parseUpstreamProxyURL("http://u:p@10.0.0.2:8080")
+	if err != nil || up2.scheme != "http" || up2.username != "u" || up2.password != "p" || up2.addr != "10.0.0.2:8080" {
+		t.Fatalf("unexpected http upstream: %+v err=%v", up2, err)
+	}
+}
+
+func TestTuningDNSDefaults(t *testing.T) {
+	def := DefaultTuningConfig()
+	if def.DNSMode != "local" {
+		t.Fatalf("expected default DNSMode=local, got %q", def.DNSMode)
+	}
+}

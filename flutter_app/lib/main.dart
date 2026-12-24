@@ -76,6 +76,9 @@ class _HomePageState extends State<HomePage> {
   bool _enableTunnelIpv6 = false;
   bool _logTunnelFailures = false;
   bool _weakNetBoost = false;
+  String _dnsMode = 'local';
+  final _customDnsCtrl = TextEditingController();
+  final _upstreamProxyCtrl = TextEditingController();
   bool _lanProxyEnabled = false;
   bool _lanProxyAllowLan = true;
   bool _lanProxyAutoStart = false;
@@ -135,6 +138,8 @@ class _HomePageState extends State<HomePage> {
         'max_log_mb': 5,
         'log_tunnel_failures': _logTunnelFailures,
         'weak_net_boost': _weakNetBoost,
+        'dns_mode': _dnsMode,
+        'custom_dns': _customDnsCtrl.text.trim(),
       };
   Map<String, Map<String, int>> _nodePrefs = {};
   final List<String> _appLogs = [];
@@ -251,6 +256,9 @@ class _HomePageState extends State<HomePage> {
       _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 6).toString();
       _logTunnelFailures = prefs.getBool('tune_log_tunnel_failures') ?? false;
       _weakNetBoost = prefs.getBool('tune_weak_net_boost') ?? false;
+      _dnsMode = prefs.getString('tune_dns_mode') ?? 'local';
+      _customDnsCtrl.text = prefs.getString('tune_custom_dns') ?? '';
+      _upstreamProxyCtrl.text = prefs.getString('upstream_proxy_url') ?? '';
       _lanProxyEnabled = prefs.getBool('lan_proxy_enabled') ?? false;
       _lanProxyAllowLan = prefs.getBool('lan_proxy_allow_lan') ?? true;
       _lanProxyAutoStart = prefs.getBool('lan_proxy_auto_start') ?? false;
@@ -492,6 +500,9 @@ class _HomePageState extends State<HomePage> {
     await prefs.setInt('tune_dial_timeout', tm['dial_timeout_s'] as int);
     await prefs.setBool('tune_log_tunnel_failures', _logTunnelFailures);
     await prefs.setBool('tune_weak_net_boost', _weakNetBoost);
+    await prefs.setString('tune_dns_mode', _dnsMode);
+    await prefs.setString('tune_custom_dns', _customDnsCtrl.text.trim());
+    await prefs.setString('upstream_proxy_url', _upstreamProxyCtrl.text.trim());
     await prefs.setBool('lan_proxy_enabled', _lanProxyEnabled);
     await prefs.setBool('lan_proxy_allow_lan', _lanProxyAllowLan);
     await prefs.setBool('lan_proxy_auto_start', _lanProxyAutoStart);
@@ -970,6 +981,12 @@ class _HomePageState extends State<HomePage> {
     }
 
     final tm = _currentTuningMap();
+    if (_customDnsCtrl.text.trim().isNotEmpty) {
+      node['custom_dns'] = _customDnsCtrl.text.trim();
+    }
+    if (_upstreamProxyCtrl.text.trim().isNotEmpty) {
+      node['upstream_proxy'] = _upstreamProxyCtrl.text.trim();
+    }
     await _saveConfig();
     await _engine.setTuningConfig(tm);
     _addAppLog('发起连接: node=${node['id']} mode=$_forceMode hasPriv=${(node['client_privkey'] ?? '').toString().isNotEmpty}');
@@ -1718,6 +1735,7 @@ class _HomePageState extends State<HomePage> {
                         PopupMenuItem(value: 2, child: Text('强制 WG-over-WSS', style: TextStyle(fontSize: 13))),
                         PopupMenuItem(value: 3, child: Text('强制纯代理 (H3/H2/WSS)', style: TextStyle(fontSize: 13))),
                         PopupMenuItem(value: 4, child: Text('强制 WG-over-KCP (FEC)', style: TextStyle(fontSize: 13))),
+                        PopupMenuItem(value: 5, child: Text('上游代理 Tun2Proxy (全局)', style: TextStyle(fontSize: 13))),
                       ],
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1739,6 +1757,8 @@ class _HomePageState extends State<HomePage> {
                                           ? 'WG-over-WSS'
                                           : _forceMode == 4
                                               ? 'WG-over-KCP'
+                                          : _forceMode == 5
+                                              ? '上游代理'
                                               : '纯代理',
                               style: const TextStyle(fontSize: 12),
                             ),
@@ -2804,6 +2824,63 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
         const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('DNS 解析与上游代理（Tun2Proxy 全局）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('本地 DNS 解析（默认）', style: TextStyle(fontSize: 11)),
+                      selected: _dnsMode != 'remote',
+                      onSelected: (_) async {
+                        setState(() => _dnsMode = 'local');
+                        await _engine.setTuningConfig(_currentTuningMap());
+                        await _saveConfig();
+                      },
+                    ),
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('远程 DNS 解析（防泄露/.cn）', style: TextStyle(fontSize: 11)),
+                      selected: _dnsMode == 'remote',
+                      onSelected: (_) async {
+                        setState(() => _dnsMode = 'remote');
+                        await _engine.setTuningConfig(_currentTuningMap());
+                        await _saveConfig();
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _customDnsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '自定义 DNS 服务器（留空默认系统/8.8.8.8）',
+                    hintText: '8.8.8.8',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _upstreamProxyCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '上游 SOCKS5 / HTTP 代理（Tun2Proxy 全局模式用）',
+                    hintText: 'socks5://192.168.1.23:10809',
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
         Card(
           child: ListTile(
             dense: true,

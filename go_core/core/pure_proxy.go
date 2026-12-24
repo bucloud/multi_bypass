@@ -346,6 +346,7 @@ type PureProxyTunnel struct {
 	cancel     context.CancelFunc
 	once       sync.Once
 	closed     atomic.Bool
+	upstreamURL string
 	lastRxUnix atomic.Int64
 }
 
@@ -521,6 +522,8 @@ func (p *PureProxyTunnel) bridgeTCPConn(local net.Conn, target string) {
 	}()
 
 	switch p.proto {
+	case PureProtoUpstream:
+		p.bridgeViaUpstream(local, target)
 	case PureProtoWSS:
 		p.bridgeViaWSS(local, target)
 	case PureProtoH3:
