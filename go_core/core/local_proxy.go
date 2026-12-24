@@ -807,7 +807,12 @@ func (s *localProxyServer) handleConn(conn net.Conn) {
 		return
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(30 * time.Second)
+		_ = tc.SetNoDelay(true)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	br := bufio.NewReader(conn)
 	first, err := br.Peek(1)
 	if err != nil || len(first) == 0 {
@@ -1292,7 +1297,7 @@ func (s *localProxyServer) servePAC(conn net.Conn, req *http.Request) {
   if (%s) {
     return "DIRECT";
   }
-  return "SOCKS5 %s:%d; SOCKS %s:%d; PROXY %s:%d; DIRECT";
+  return "PROXY %s:%d; SOCKS5 %s:%d; SOCKS %s:%d; DIRECT";
 }
 `, strings.Join(directChecks, " ||\n      "), host, port, host, port, host, port)
 
@@ -1304,6 +1309,7 @@ func (s *localProxyServer) servePAC(conn net.Conn, req *http.Request) {
 func (s *localProxyServer) handleHTTPProxyConn(conn net.Conn, br *bufio.Reader, clientIP string) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		s.recordSimpleHistory(clientIP, "HTTP", "-", "parse", "error", err.Error())
 		return
 	}
 	defer func() {
@@ -1313,7 +1319,7 @@ func (s *localProxyServer) handleHTTPProxyConn(conn net.Conn, br *bufio.Reader, 
 	}()
 
 	// 内置 PAC 自动配置与健康检查（无需鉴权，方便 iOS / macOS / Switch / Windows 一键自动配置）
-	if req.Method == http.MethodGet && req.URL != nil {
+	if req.Method == http.MethodGet && req.URL != nil && req.URL.Host == "" {
 		if req.URL.Path == "/proxy.pac" || req.URL.Path == "/wpad.dat" {
 			s.servePAC(conn, req)
 			return
@@ -1354,6 +1360,7 @@ func (s *localProxyServer) handleHTTPProxyConn(conn net.Conn, br *bufio.Reader, 
 		target = req.URL.Host
 	}
 	if target == "" {
+		s.recordSimpleHistory(clientIP, "HTTP", "-", "parse", "error", "empty target host")
 		return
 	}
 	if !strings.Contains(target, ":") {
@@ -1374,6 +1381,7 @@ func (s *localProxyServer) handleHTTPProxyConn(conn net.Conn, br *bufio.Reader, 
 	fmt.Fprintf(&buf, "%s %s %s\r\n", req.Method, reqURI, req.Proto)
 	req.Header.Del("Proxy-Connection")
 	req.Header.Del("Proxy-Authorization")
+	req.Header.Set("Connection", "close")
 	if req.Host != "" {
 		fmt.Fprintf(&buf, "Host: %s\r\n", req.Host)
 	}

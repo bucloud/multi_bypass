@@ -193,15 +193,23 @@ class MainActivity : FlutterActivity() {
                         val port = (args?.get("port") as? Number)?.toInt() ?: 10809
                         val allowLan = (args?.get("allow_lan") as? Boolean) ?: true
                         val err = Mobile.startLocalProxy(port, allowLan)
+                        if (err.isEmpty()) {
+                            ProxyForegroundService.start(this, "运行中：端口 $port")
+                        }
                         result.success(err)
                     }
                     "stopLocalProxy" -> {
                         Mobile.stopLocalProxy()
+                        ProxyForegroundService.stop(this)
                         result.success(true)
                     }
                     "startLocalProxyWithConfig" -> {
                         val cfgJson = call.arguments as? String ?: "{}"
-                        result.success(Mobile.startLocalProxyWithConfig(cfgJson))
+                        val err = Mobile.startLocalProxyWithConfig(cfgJson)
+                        if (err.isEmpty()) {
+                            ProxyForegroundService.start(this, "运行中（锁屏/后台保活已开启）")
+                        }
+                        result.success(err)
                     }
                     "getLocalProxyStatus" -> {
                         result.success(Mobile.getLocalProxyStatusJSON())

@@ -2847,6 +2847,23 @@ class _HomePageState extends State<HomePage> {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        const Card(
+          child: Padding(
+            padding: EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('多设备接入指引', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                SizedBox(height: 4),
+                Text('• iOS / macOS：Wi-Fi → 配置代理 → 自动，填入 PAC URL（或手动填入 IP + 端口）。', style: TextStyle(fontSize: 11)),
+                Text('• Windows：系统代理 → 使用设置脚本填入 PAC URL，或手动填入 HTTP 代理。', style: TextStyle(fontSize: 11)),
+                Text('• Switch / PS5 / Xbox：网络设置 → 代理服务器 → 使用，填入手机局域网 IP 与端口。', style: TextStyle(fontSize: 11)),
+                Text('• 共享其他 VPN：关闭本 App VPN，开启另一个 VPN（需允许局域网且不排除本 App），再开启此反代并选「智能跟随 VPN」。', style: TextStyle(fontSize: 11)),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -3238,23 +3255,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('多设备接入指引', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('• iOS / macOS：Wi-Fi → 配置代理 → 自动，填入 PAC URL（或手动填入 IP + 端口）。', style: TextStyle(fontSize: 11)),
-                Text('• Windows：系统代理 → 使用设置脚本填入 PAC URL，或手动填入 HTTP 代理。', style: TextStyle(fontSize: 11)),
-                Text('• Switch / PS5 / Xbox：网络设置 → 代理服务器 → 使用，填入手机局域网 IP 与端口。', style: TextStyle(fontSize: 11)),
-                Text('• 共享其他 VPN：关闭本 App VPN，开启另一个 VPN（需允许局域网且不排除本 App），再开启此反代并选「智能跟随 VPN」。', style: TextStyle(fontSize: 11)),
-              ],
-            ),
-          ),
-        ),
+
       ],
     );
   }
