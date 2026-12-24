@@ -137,7 +137,7 @@ class VpnEngine {
     throw Exception('桌面内核启动超时，请检查权限或端口 17890$logTail');
   }
 
-  Future<String> _desktopPost(String path, Map<String, dynamic> body, {bool requireElevated = false}) async {
+  Future<String> _desktopPost(String path, Object? body, {bool requireElevated = false}) async {
     await _ensureDesktopDaemon(requireElevated: requireElevated);
     final resp = await http.post(
       Uri.parse('$_desktopBase$path'),
