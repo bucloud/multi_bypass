@@ -46,8 +46,20 @@ import VpnCore
             case "stopLocalProxy":
                 MobileStopLocalProxy()
                 result(true)
+            case "startLocalProxyWithConfig":
+                let cfgJson = (call.arguments as? String) ?? "{}"
+                result(MobileStartLocalProxyWithConfig(cfgJson))
             case "getLocalProxyStatus":
                 result(MobileGetLocalProxyStatusJSON())
+            case "getLocalProxyInterfaces":
+                result(MobileGetLocalProxyInterfacesJSON())
+            case "getLocalProxyConns":
+                result(MobileGetLocalProxyConnsJSON())
+            case "getLocalProxyHistory":
+                result(MobileGetLocalProxyHistoryJSON())
+            case "updateLocalProxyRules":
+                let rulesJson = (call.arguments as? String) ?? "[]"
+                result(MobileUpdateLocalProxyRules(rulesJson))
             case "checkNetworkQuality":
                 let nodeJson = (call.arguments as? String) ?? "{}"
                 DispatchQueue.global().async {

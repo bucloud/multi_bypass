@@ -199,8 +199,25 @@ class MainActivity : FlutterActivity() {
                         Mobile.stopLocalProxy()
                         result.success(true)
                     }
+                    "startLocalProxyWithConfig" -> {
+                        val cfgJson = call.arguments as? String ?: "{}"
+                        result.success(Mobile.startLocalProxyWithConfig(cfgJson))
+                    }
                     "getLocalProxyStatus" -> {
                         result.success(Mobile.getLocalProxyStatusJSON())
+                    }
+                    "getLocalProxyInterfaces" -> {
+                        result.success(Mobile.getLocalProxyInterfacesJSON())
+                    }
+                    "getLocalProxyConns" -> {
+                        result.success(Mobile.getLocalProxyConnsJSON())
+                    }
+                    "getLocalProxyHistory" -> {
+                        result.success(Mobile.getLocalProxyHistoryJSON())
+                    }
+                    "updateLocalProxyRules" -> {
+                        val rulesJson = call.arguments as? String ?: "[]"
+                        result.success(Mobile.updateLocalProxyRules(rulesJson))
                     }
                     "checkNetworkQuality" -> {
                         val nodeJson = call.arguments as? String ?: "{}"

@@ -85,8 +85,23 @@ func StartLocalProxy(port int32, allowLAN bool) string {
 	}
 	return ""
 }
+func StartLocalProxyWithConfig(cfgJSON string) string {
+	if err := core.StartLocalProxyWithConfigJSON(cfgJSON); err != nil {
+		return err.Error()
+	}
+	return ""
+}
 func StopLocalProxy()                        { core.StopLocalProxy() }
 func GetLocalProxyStatusJSON() string        { return core.GetLocalProxyStatusJSON() }
+func GetLocalProxyInterfacesJSON() string    { return core.GetLocalProxyInterfacesJSON() }
+func GetLocalProxyConnsJSON() string         { return core.GetLocalProxyConnsJSON() }
+func GetLocalProxyHistoryJSON() string       { return core.GetLocalProxyHistoryJSON() }
+func UpdateLocalProxyRules(rulesJSON string) string {
+	if err := core.UpdateLocalProxyRulesJSON(rulesJSON); err != nil {
+		return err.Error()
+	}
+	return ""
+}
 func SetTuningConfig(cfgJSON string) string {
 	if err := core.SetTuningConfigJSON(cfgJSON); err != nil {
 		return err.Error()

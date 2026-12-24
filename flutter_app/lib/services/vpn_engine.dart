@@ -239,6 +239,19 @@ class VpnEngine {
     await _method.invokeMethod('stopLocalProxy');
   }
 
+  Future<String> startLocalProxyWithConfig(Map<String, dynamic> config) async {
+    if (isDesktop) {
+      try {
+        await _desktopPost('/local_proxy/start', config);
+        return '';
+      } catch (e) {
+        return e.toString();
+      }
+    }
+    final res = await _method.invokeMethod<String>('startLocalProxyWithConfig', jsonEncode(config));
+    return res ?? '';
+  }
+
   Future<Map<String, dynamic>> getLocalProxyStatus() async {
     if (isDesktop) {
       try {
@@ -250,6 +263,65 @@ class VpnEngine {
     }
     final raw = await _method.invokeMethod<String>('getLocalProxyStatus');
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> getLocalProxyInterfaces() async {
+    try {
+      final raw = isDesktop
+          ? await _desktopGet('/local_proxy/interfaces')
+          : (await _method.invokeMethod<String>('getLocalProxyInterfaces') ?? '[]');
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.whereType<Map<String, dynamic>>().toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getLocalProxyConns() async {
+    try {
+      final raw = isDesktop
+          ? await _desktopGet('/local_proxy/conns')
+          : (await _method.invokeMethod<String>('getLocalProxyConns') ?? '[]');
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.whereType<Map<String, dynamic>>().toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getLocalProxyHistory() async {
+    try {
+      final raw = isDesktop
+          ? await _desktopGet('/local_proxy/history')
+          : (await _method.invokeMethod<String>('getLocalProxyHistory') ?? '[]');
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list.whereType<Map<String, dynamic>>().toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<String> getLocalProxyHistoryRaw() async {
+    try {
+      return isDesktop
+          ? await _desktopGet('/local_proxy/history')
+          : (await _method.invokeMethod<String>('getLocalProxyHistory') ?? '[]');
+    } catch (_) {
+      return '[]';
+    }
+  }
+
+  Future<String> updateLocalProxyRules(List<Map<String, dynamic>> rules) async {
+    try {
+      if (isDesktop) {
+        await _desktopPost('/local_proxy/rules', rules);
+        return '';
+      }
+      final res = await _method.invokeMethod<String>('updateLocalProxyRules', jsonEncode(rules));
+      return res ?? '';
+    } catch (e) {
+      return e.toString();
+    }
   }
 
   Future<Map<String, dynamic>> checkNetworkQuality(Map<String, dynamic> node) async {

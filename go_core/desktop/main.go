@@ -281,12 +281,9 @@ func main() {
 	})
 
 	mux.HandleFunc("/local_proxy/start", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Port     int  `json:"port"`
-			AllowLAN bool `json:"allow_lan"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if err := core.StartLocalProxy(body.Port, body.AllowLAN); err != nil {
+		var cfg core.LocalProxyConfig
+		_ = json.NewDecoder(r.Body).Decode(&cfg)
+		if err := core.StartLocalProxyWithConfig(cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -303,6 +300,31 @@ func main() {
 	mux.HandleFunc("/local_proxy/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(core.GetLocalProxyStatusJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/interfaces", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyInterfacesJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/conns", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyConnsJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/history", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyHistoryJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/rules", func(w http.ResponseWriter, r *http.Request) {
+		var raw json.RawMessage
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		if err := core.UpdateLocalProxyRulesJSON(string(raw)); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	mux.HandleFunc("/reset_penalties", func(w http.ResponseWriter, r *http.Request) {

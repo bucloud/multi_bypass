@@ -204,7 +204,38 @@ func StopOhosLocalProxy() {
 	core.StopLocalProxy()
 }
 
+//export StartOhosLocalProxyWithConfig
+func StartOhosLocalProxyWithConfig(cfgJSON *C.char) *C.char {
+	if err := core.StartLocalProxyWithConfigJSON(C.GoString(cfgJSON)); err != nil {
+		return C.CString(err.Error())
+	}
+	return C.CString("")
+}
+
 //export GetOhosLocalProxyStatusJSON
 func GetOhosLocalProxyStatusJSON() *C.char {
 	return C.CString(core.GetLocalProxyStatusJSON())
+}
+
+//export GetOhosLocalProxyInterfacesJSON
+func GetOhosLocalProxyInterfacesJSON() *C.char {
+	return C.CString(core.GetLocalProxyInterfacesJSON())
+}
+
+//export GetOhosLocalProxyConnsJSON
+func GetOhosLocalProxyConnsJSON() *C.char {
+	return C.CString(core.GetLocalProxyConnsJSON())
+}
+
+//export GetOhosLocalProxyHistoryJSON
+func GetOhosLocalProxyHistoryJSON() *C.char {
+	return C.CString(core.GetLocalProxyHistoryJSON())
+}
+
+//export UpdateOhosLocalProxyRules
+func UpdateOhosLocalProxyRules(rulesJSON *C.char) *C.char {
+	if err := core.UpdateLocalProxyRulesJSON(C.GoString(rulesJSON)); err != nil {
+		return C.CString(err.Error())
+	}
+	return C.CString("")
 }

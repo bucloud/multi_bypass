@@ -312,3 +312,48 @@ func TestLocalProxyLifecycle(t *testing.T) {
 		t.Fatalf("expected stopped local proxy, got: %s", st2)
 	}
 }
+
+func TestLocalProxyAdvancedFeatures(t *testing.T) {
+	cfg := LocalProxyConfig{
+		Port:       18924,
+		AllowLAN:   false,
+		Username:   "u1",
+		Password:   "p1",
+		RouteMode:  "direct",
+		Rules: []LocalProxyRule{
+			{Pattern: "*.ads.test", Action: "BLOCK", Enabled: true},
+			{Pattern: "direct.test", Action: "DIRECT", Enabled: true},
+			{Pattern: "alias.test:80", Action: "REDIRECT", RedirectTo: "127.0.0.1:8080", Enabled: true},
+		},
+	}
+	if err := StartLocalProxyWithConfig(cfg); err != nil {
+		t.Fatalf("StartLocalProxyWithConfig failed: %v", err)
+	}
+	defer StopLocalProxy()
+
+	st := GetLocalProxyStatusJSON()
+	if !strings.Contains(st, `"auth_enabled":true`) || !strings.Contains(st, `"rules_count":3`) || !strings.Contains(st, `/proxy.pac`) {
+		t.Fatalf("unexpected status: %s", st)
+	}
+
+	ifaces := GetLocalProxyInterfacesJSON()
+	if !strings.Contains(ifaces, `"0.0.0.0"`) || !strings.Contains(ifaces, `"127.0.0.1"`) {
+		t.Fatalf("unexpected interfaces: %s", ifaces)
+	}
+
+	// Hot-reload rules
+	if err := UpdateLocalProxyRulesJSON(`[{"pattern":"blocked.example","action":"BLOCK","enabled":true}]`); err != nil {
+		t.Fatalf("UpdateLocalProxyRulesJSON failed: %v", err)
+	}
+	st2 := GetLocalProxyStatusJSON()
+	if !strings.Contains(st2, `"rules_count":1`) {
+		t.Fatalf("expected 1 rule after hot reload, got: %s", st2)
+	}
+
+	if hist := GetLocalProxyHistoryJSON(); !strings.HasPrefix(hist, "[") {
+		t.Fatalf("unexpected history JSON: %s", hist)
+	}
+	if conns := GetLocalProxyConnsJSON(); !strings.HasPrefix(conns, "[") {
+		t.Fatalf("unexpected conns JSON: %s", conns)
+	}
+}
