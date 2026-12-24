@@ -3550,3 +3550,46 @@ class _TrafficChartPainter extends CustomPainter {
   bool shouldRepaint(covariant _TrafficChartPainter oldDelegate) => true;
 }
 
+
+class _LanProxySparklinePainter extends CustomPainter {
+  final List<double> rx;
+  final List<double> tx;
+  _LanProxySparklinePainter(this.rx, this.tx);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = Paint()..color = const Color(0x14000000);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(4)), bg);
+    double maxVal = 1024;
+    for (final v in rx) {
+      if (v > maxVal) maxVal = v;
+    }
+    for (final v in tx) {
+      if (v > maxVal) maxVal = v;
+    }
+    void drawSeries(List<double> data, Color color) {
+      if (data.length < 2) return;
+      final path = Path();
+      final dx = size.width / (data.length - 1);
+      for (int i = 0; i < data.length; i++) {
+        final x = i * dx;
+        final y = size.height - (data[i] / maxVal).clamp(0.0, 1.0) * (size.height - 4) - 2;
+        if (i == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      final paint = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6;
+      canvas.drawPath(path, paint);
+    }
+    drawSeries(rx, Colors.green);
+    drawSeries(tx, Colors.orange);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LanProxySparklinePainter old) => true;
+}
