@@ -29,7 +29,7 @@ const (
 	localProxyHistoryCap  = 200
 )
 
-// LocalProxyRule 自定义路由/过滤规则（超越 Every Proxy 开发者版）
+// LocalProxyRule 自定义路由/过滤规则（支持热更新）
 // Action: PROXY（强制走隧道） | DIRECT（强制直连） | BLOCK（阻断） | REDIRECT（重定向到 RedirectTo）
 type LocalProxyRule struct {
 	Pattern    string `json:"pattern"`

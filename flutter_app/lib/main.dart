@@ -2808,7 +2808,7 @@ class _HomePageState extends State<HomePage> {
           child: ListTile(
             dense: true,
             leading: const Icon(Icons.router),
-            title: const Text('局域网共享代理（Every Proxy+）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+            title: const Text('局域网共享代理（增强版）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
             subtitle: Text(_lanProxyEnabled ? '运行中：${_lanProxyIps.isNotEmpty ? _lanProxyIps.first : "未检测到局域网IP"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}' : '已迁移至底部「反代」独立界面', style: const TextStyle(fontSize: 11)),
             trailing: TextButton(
               onPressed: () => setState(() => _tabIndex = 3),
@@ -2839,7 +2839,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   // 4. Debug 页（支持按服务筛选与关键词搜索）
-  // 3. 反代页（Every Proxy+ 完整共享代理控制台）
+  // 3. 反代页（局域网混合共享代理控制台）
   Widget _buildProxyPage() {
     final portText = _lanProxyPortCtrl.text.trim().isEmpty ? '10809' : _lanProxyPortCtrl.text.trim();
     final primaryIp = _lanProxyIps.isNotEmpty ? _lanProxyIps.first : '';
@@ -2855,7 +2855,7 @@ class _HomePageState extends State<HomePage> {
               children: [
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('局域网共享代理（Every Proxy+）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                  title: const Text('局域网共享代理（增强版）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                   subtitle: Text(
                     _lanProxyEnabled
                         ? '运行中：${_lanProxyStats['bind_addr'] ?? "$_lanProxyBindIp:$portText"}  ·  活跃 ${_lanProxyStats['active_conns'] ?? 0} / 总计 ${_lanProxyStats['total_conns'] ?? 0}'
