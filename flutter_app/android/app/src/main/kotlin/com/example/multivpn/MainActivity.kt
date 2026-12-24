@@ -206,6 +206,30 @@ class MainActivity : FlutterActivity() {
                     "getLocalProxyStatus" -> {
                         result.success(Mobile.getLocalProxyStatusJSON())
                     }
+                    "getLocalLanIPs" -> {
+                        val list = mutableListOf<String>()
+                        try {
+                            val en = java.net.NetworkInterface.getNetworkInterfaces()
+                            while (en != null && en.hasMoreElements()) {
+                                val iface = en.nextElement()
+                                val name = iface.name.lowercase()
+                                if (!iface.isUp || iface.isLoopback || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue
+                                val addrs = iface.inetAddresses
+                                while (addrs.hasMoreElements()) {
+                                    val addr = addrs.nextElement()
+                                    if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                                        val ip = addr.hostAddress ?: continue
+                                        if (name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("eth") || name.startsWith("rndis")) {
+                                            list.add(0, "$name:$ip")
+                                        } else {
+                                            list.add("$name:$ip")
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                        result.success(list)
+                    }
                     "getLocalProxyInterfaces" -> {
                         result.success(Mobile.getLocalProxyInterfacesJSON())
                     }

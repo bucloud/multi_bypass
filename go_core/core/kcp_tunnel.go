@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,8 +49,33 @@ func (k *KCPTunnel) LocalEndpoint() string {
 	return k.localAddr
 }
 
+func normalizeKCPEndpoint(raw string) string {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return ""
+	}
+	if strings.Contains(ep, "://") {
+		if u, err := url.Parse(ep); err == nil && u.Host != "" {
+			ep = u.Host
+		} else if i := strings.Index(ep, "://"); i >= 0 {
+			ep = ep[i+3:]
+		}
+	}
+	if slash := strings.IndexAny(ep, "/?#"); slash >= 0 {
+		ep = ep[:slash]
+	}
+	ep = strings.TrimSpace(ep)
+	if ep == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(ep); err != nil {
+		ep = net.JoinHostPort(strings.Trim(ep, "[]"), "10811")
+	}
+	return ep
+}
+
 func StartKCPTunnel(ctx context.Context, kcpEndpoint, authToken string) (*KCPTunnel, error) {
-	ep := strings.TrimSpace(kcpEndpoint)
+	ep := normalizeKCPEndpoint(kcpEndpoint)
 	if ep == "" {
 		return nil, errors.New("kcp_endpoint 为空")
 	}

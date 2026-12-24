@@ -252,7 +252,42 @@ class VpnEngine {
     return res ?? '';
   }
 
-  Future<Map<String, dynamic>> getLocalProxyStatus() async {
+  Future<List<Map<String, String>>> getLocalLanIps() async {
+    final result = <Map<String, String>>[];
+    final seen = <String>{};
+    void addEntry(String name, String ip) {
+      if (ip.isEmpty || ip.startsWith('127.') || ip.startsWith('169.254.') || seen.contains(ip)) return;
+      seen.add(ip);
+      result.add({'name': name, 'ip': ip});
+    }
+    if (!isDesktop) {
+      try {
+        final raw = await _method.invokeMethod<List<dynamic>>('getLocalLanIPs') ?? const [];
+        for (final item in raw) {
+          final s = item.toString();
+          final idx = s.indexOf(':');
+          if (idx > 0) {
+            addEntry(s.substring(0, idx), s.substring(idx + 1));
+          } else {
+            addEntry('lan', s);
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4, includeLoopback: false);
+      for (final iface in ifaces) {
+        final n = iface.name.toLowerCase();
+        if (n.startsWith('tun') || n.startsWith('ppp') || n.startsWith('utun') || n.startsWith('rmnet')) continue;
+        for (final addr in iface.addresses) {
+          addEntry(iface.name, addr.address);
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+
+    Future<Map<String, dynamic>> getLocalProxyStatus() async {
     if (isDesktop) {
       try {
         final raw = await _desktopGet('/local_proxy/status');

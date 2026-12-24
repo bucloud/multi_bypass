@@ -187,7 +187,7 @@ class _HomePageState extends State<HomePage> {
           });
         }
       }
-      if (_tabIndex == 3) {
+      if (_tabIndex == 4) {
         final logs = await _engine.getCoreLogs();
         if (mounted) setState(() => _coreLogs = logs);
       }
@@ -264,7 +264,25 @@ class _HomePageState extends State<HomePage> {
       _lanProxyMdnsCtrl.text = prefs.getString('lan_proxy_mdns_host') ?? 'multivpn';
       _lanProxyCidrsCtrl.text = prefs.getString('lan_proxy_cidrs') ?? '';
       _lanProxyRulesCtrl.text = prefs.getString('lan_proxy_rules') ?? '';
-      if (_lanProxyAutoStart) { Future.microtask(() => _toggleLanProxy(true)); }
+      Future.microtask(() async {
+        final nativeIps = await _engine.getLocalLanIps();
+        if (mounted && nativeIps.isNotEmpty) {
+          setState(() {
+            _lanProxyIps = nativeIps.map((e) => e['ip'] ?? '').where((e) => e.isNotEmpty).toList();
+            if (_lanProxyIfaces.isEmpty) {
+              _lanProxyIfaces = [
+                {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+                {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
+                ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+                {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
+              ];
+            }
+          });
+        }
+        if (_lanProxyAutoStart) {
+          await _toggleLanProxy(true);
+        }
+      });
       _txQueueCtrl.text = (prefs.getInt('tune_tx_queue') ?? 4096).toString();
       _wsBufKbCtrl.text = (prefs.getInt('tune_ws_buf_kb') ?? 128).toString();
       _dialTimeoutCtrl.text = (prefs.getInt('tune_dial_timeout') ?? 6).toString();
@@ -337,8 +355,13 @@ class _HomePageState extends State<HomePage> {
     final st = await _engine.getLocalProxyStatus();
     final conns = await _engine.getLocalProxyConns();
     final hist = await _engine.getLocalProxyHistory();
+    final nativeIps = await _engine.getLocalLanIps();
     if (!mounted) return;
-    final ips = (st['lan_ips'] is List) ? (st['lan_ips'] as List).map((e) => e.toString()).toList() : _lanProxyIps;
+    final goIps = (st['lan_ips'] is List) ? (st['lan_ips'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty && !e.startsWith('127.')).toList() : <String>[];
+    final ips = <String>{
+      ...nativeIps.map((e) => e['ip'] ?? '').where((e) => e.isNotEmpty && !e.startsWith('127.')),
+      ...goIps,
+    }.toList();
     final rxBps = ((st['rx_bps'] ?? 0) as num).toDouble();
     final txBps = ((st['tx_bps'] ?? 0) as num).toDouble();
     setState(() {
@@ -388,9 +411,28 @@ class _HomePageState extends State<HomePage> {
         }
         return;
       }
-      final ifaces = await _engine.getLocalProxyInterfaces();
+      final goIfaces = await _engine.getLocalProxyInterfaces();
+      final nativeIps = await _engine.getLocalLanIps();
       final st = await _engine.getLocalProxyStatus();
-      final ips = (st['lan_ips'] is List) ? (st['lan_ips'] as List).map((e) => e.toString()).toList() : <String>[];
+      final goIps = (st['lan_ips'] is List) ? (st['lan_ips'] as List).map((e) => e.toString()).where((e) => e.isNotEmpty && !e.startsWith('127.')).toList() : <String>[];
+      final ips = <String>{
+        ...nativeIps.map((e) => e['ip'] ?? '').where((e) => e.isNotEmpty && !e.startsWith('127.')),
+        ...goIps,
+      }.toList();
+      final seenIface = <String>{};
+      final ifaces = <Map<String, dynamic>>[];
+      for (final item in [
+        {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+        {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
+        ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+        ...goIfaces,
+        {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
+      ]) {
+        final ip = (item['ip'] ?? '').toString();
+        if (ip.isEmpty || seenIface.contains(ip)) continue;
+        seenIface.add(ip);
+        ifaces.add(item);
+      }
       setState(() {
         _lanProxyEnabled = true;
         _lanProxyIfaces = ifaces;
@@ -1833,6 +1875,76 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.router, size: 18, color: _lanProxyEnabled ? Colors.green : Colors.grey),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('局域网共享代理', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          Text(
+                            _lanProxyEnabled
+                                ? '${_lanProxyIps.isNotEmpty ? _lanProxyIps.first : "未检测到局域网 IP"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}  ·  ↓${_fmtBytesRate((_lanProxyStats['rx_bps'] ?? 0) as num)} ↑${_fmtBytesRate((_lanProxyStats['tx_bps'] ?? 0) as num)}  ·  活跃 ${_lanProxyStats['active_conns'] ?? 0}'
+                                : '未开启（HTTP/HTTPS · SOCKS4/5 · PAC · mDNS）',
+                            style: const TextStyle(fontSize: 11),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      onPressed: () => setState(() => _tabIndex = 3),
+                      child: const Text('详情', style: TextStyle(fontSize: 12)),
+                    ),
+                    Switch(
+                      value: _lanProxyEnabled,
+                      onChanged: _toggleLanProxy,
+                    ),
+                  ],
+                ),
+                if (_lanProxyEnabled && _lanProxyIps.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.copy, size: 12),
+                        label: Text('http://${_lanProxyIps.first}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 10)),
+                        onPressed: () {
+                          final addr = 'http://${_lanProxyIps.first}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
+                          Clipboard.setData(ClipboardData(text: addr));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                        },
+                      ),
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.copy, size: 12),
+                        label: Text('socks5://${_lanProxyIps.first}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 10)),
+                        onPressed: () {
+                          final addr = 'socks5://${_lanProxyIps.first}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
+                          Clipboard.setData(ClipboardData(text: addr));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -2693,6 +2805,49 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 12),
         Card(
+          child: ListTile(
+            dense: true,
+            leading: const Icon(Icons.router),
+            title: const Text('局域网共享代理（Every Proxy+）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+            subtitle: Text(_lanProxyEnabled ? '运行中：${_lanProxyIps.isNotEmpty ? _lanProxyIps.first : "未检测到局域网IP"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}' : '已迁移至底部「反代」独立界面', style: const TextStyle(fontSize: 11)),
+            trailing: TextButton(
+              onPressed: () => setState(() => _tabIndex = 3),
+              child: const Text('前往管理 →'),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _saveConfig,
+                icon: const Icon(Icons.save),
+                label: const Text('保存配置'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              onPressed: () => _checkUpdate(silent: false),
+              icon: const Icon(Icons.system_update_alt),
+              label: Text('检查更新 (v$_appVersion)'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // 4. Debug 页（支持按服务筛选与关键词搜索）
+  // 3. 反代页（Every Proxy+ 完整共享代理控制台）
+  Widget _buildProxyPage() {
+    final portText = _lanProxyPortCtrl.text.trim().isEmpty ? '10809' : _lanProxyPortCtrl.text.trim();
+    final primaryIp = _lanProxyIps.isNotEmpty ? _lanProxyIps.first : '';
+    final mdnsHost = _lanProxyMdnsCtrl.text.trim().isEmpty ? 'multivpn' : _lanProxyMdnsCtrl.text.trim();
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -2700,20 +2855,21 @@ class _HomePageState extends State<HomePage> {
               children: [
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('局域网共享代理（Every Proxy+）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                  title: const Text('局域网共享代理（Every Proxy+）', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                   subtitle: Text(
                     _lanProxyEnabled
-                        ? '运行中：${_lanProxyStats['bind_addr'] ?? "$_lanProxyBindIp:${_lanProxyPortCtrl.text.trim()}"}  ·  活跃 ${_lanProxyStats['active_conns'] ?? 0} / 总计 ${_lanProxyStats['total_conns'] ?? 0}'
-                        : '同端口混合：HTTP/HTTPS · SOCKS4/4a · SOCKS5(TCP/UDP) · PAC · mDNS',
+                        ? '运行中：${_lanProxyStats['bind_addr'] ?? "$_lanProxyBindIp:$portText"}  ·  活跃 ${_lanProxyStats['active_conns'] ?? 0} / 总计 ${_lanProxyStats['total_conns'] ?? 0}'
+                        : '同端口混合：HTTP/HTTPS · SOCKS4/4a · SOCKS5(TCP+UDP) · PAC · mDNS',
                     style: const TextStyle(fontSize: 11),
                   ),
                   value: _lanProxyEnabled,
                   onChanged: _toggleLanProxy,
                 ),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     SizedBox(
-                      width: 110,
+                      width: 100,
                       child: TextField(
                         controller: _lanProxyPortCtrl,
                         keyboardType: TextInputType.number,
@@ -2754,7 +2910,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
@@ -2779,280 +2935,330 @@ class _HomePageState extends State<HomePage> {
                       ),
                     FilterChip(
                       visualDensity: VisualDensity.compact,
-                      label: const Text('开机/启动自启', style: TextStyle(fontSize: 11)),
+                      label: const Text('启动自启', style: TextStyle(fontSize: 11)),
                       selected: _lanProxyAutoStart,
                       onSelected: (v) async {
                         setState(() => _lanProxyAutoStart = v);
                         await _saveConfig();
                       },
                     ),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.refresh, size: 13),
+                      label: const Text('刷新网卡 IP', style: TextStyle(fontSize: 11)),
+                      onPressed: () async {
+                        final nativeIps = await _engine.getLocalLanIps();
+                        final goIfaces = await _engine.getLocalProxyInterfaces();
+                        final seen = <String>{};
+                        final merged = <Map<String, dynamic>>[];
+                        for (final item in [
+                          {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+                          {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
+                          ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+                          ...goIfaces,
+                          {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
+                        ]) {
+                          final ip = (item['ip'] ?? '').toString();
+                          if (ip.isEmpty || seen.contains(ip)) continue;
+                          seen.add(ip);
+                          merged.add(item);
+                        }
+                        if (mounted) {
+                          setState(() {
+                            _lanProxyIps = nativeIps.map((e) => e['ip'] ?? '').where((e) => e.isNotEmpty).toList();
+                            _lanProxyIfaces = merged;
+                          });
+                        }
+                      },
+                    ),
                   ],
                 ),
-                if (_lanProxyEnabled) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('↓ ${_fmtBytesRate((_lanProxyStats['rx_bps'] ?? 0) as num)}  (峰 ${_fmtBytesRate((_lanProxyStats['peak_rx_bps'] ?? 0) as num)})', style: const TextStyle(fontSize: 11, color: Colors.green)),
-                      Text('↑ ${_fmtBytesRate((_lanProxyStats['tx_bps'] ?? 0) as num)}  (峰 ${_fmtBytesRate((_lanProxyStats['peak_tx_bps'] ?? 0) as num)})', style: const TextStyle(fontSize: 11, color: Colors.orange)),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    height: 36,
-                    width: double.infinity,
-                    child: CustomPaint(painter: _LanProxySparklinePainter(_lanProxyRxHist, _lanProxyTxHist)),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '总计 ↓ ${_fmtBytesTotal((_lanProxyStats['rx_bytes'] ?? 0) as num)} / ↑ ${_fmtBytesTotal((_lanProxyStats['tx_bytes'] ?? 0) as num)}  ·  UDP 包 ${_lanProxyStats['udp_packets'] ?? 0}  ·  阻断 ${_lanProxyStats['blocked_conns'] ?? 0}  ·  规则 ${_lanProxyStats['rules_count'] ?? 0}',
-                    style: const TextStyle(fontSize: 10, color: Colors.grey),
-                  ),
+                if (primaryIp.isEmpty) ...[
                   const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final ip in (_lanProxyIps.isEmpty ? ['127.0.0.1'] : _lanProxyIps)) ...[
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.copy, size: 13),
-                          label: Text('http://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            final addr = 'http://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
-                            Clipboard.setData(ClipboardData(text: addr));
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
-                          },
-                        ),
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.copy, size: 13),
-                          label: Text('socks5://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            final addr = 'socks5://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
-                            Clipboard.setData(ClipboardData(text: addr));
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
-                          },
-                        ),
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.auto_fix_high, size: 13),
-                          label: Text('PAC', style: const TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            final pac = 'http://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}/proxy.pac';
-                            Clipboard.setData(ClipboardData(text: pac));
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 PAC: $pac')));
-                          },
-                        ),
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.terminal, size: 13),
-                          label: const Text('Shell', style: TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            final port = _lanProxyPortCtrl.text.trim().isEmpty ? '10809' : _lanProxyPortCtrl.text.trim();
-                            final cmd = 'export http_proxy=http://$ip:$port https_proxy=http://$ip:$port all_proxy=socks5://$ip:$port';
-                            Clipboard.setData(ClipboardData(text: cmd));
-                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已复制 Shell 代理命令')));
-                          },
-                        ),
-                      ],
-                      if (_lanProxyStats['mdns_enabled'] == true)
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: const Icon(Icons.dns, size: 13),
-                          label: Text('${_lanProxyStats['mdns_host'] ?? "multivpn.local"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
-                          onPressed: () {
-                            final addr = '${_lanProxyStats['mdns_host'] ?? "multivpn.local"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
-                            Clipboard.setData(ClipboardData(text: addr));
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 mDNS: $addr')));
-                          },
-                        ),
-                    ],
-                  ),
+                  const Text('未检测到局域网 Wi-Fi/热点 IP，请先连接 Wi-Fi 或开启手机热点后点击「刷新网卡 IP」。', style: TextStyle(fontSize: 11, color: Colors.orange)),
                 ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('实时流量与一键接入', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 6),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(bottom: 8),
-                  title: const Text('高级设置（鉴权 / IP白名单 / mDNS / 路由规则）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _lanProxyUserCtrl,
-                            decoration: const InputDecoration(labelText: '用户名（可选 Basic/RFC1929）', isDense: true),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: TextField(
-                            controller: _lanProxyPassCtrl,
-                            obscureText: true,
-                            decoration: const InputDecoration(labelText: '密码（可选）', isDense: true),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _lanProxyCidrsCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '客户端 IP/CIDR 白名单（留空不限，如 192.168.1.0/24）',
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _lanProxyMdnsCtrl,
-                            decoration: const InputDecoration(labelText: 'mDNS 主机名（不含 .local）', isDense: true),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: const Text('广播 mDNS', style: TextStyle(fontSize: 11)),
-                          selected: _lanProxyEnableMdns,
-                          onSelected: (v) => setState(() => _lanProxyEnableMdns = v),
-                        ),
-                        const SizedBox(width: 4),
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: const Text('禁访内网', style: TextStyle(fontSize: 11)),
-                          selected: _lanProxyBlockLocal,
-                          onSelected: (v) => setState(() => _lanProxyBlockLocal = v),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _lanProxyRulesCtrl,
-                      maxLines: 3,
-                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-                      decoration: const InputDecoration(
-                        labelText: '路由规则（每行：模式 动作 [目标]）',
-                        hintText: '*.local DIRECT\nads.example.com BLOCK\napi.test:80 REDIRECT 127.0.0.1:8080',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () async {
-                            await _saveConfig();
-                            if (_lanProxyEnabled) {
-                              final err = await _engine.updateLocalProxyRules(_parseLanProxyRules(_lanProxyRulesCtrl.text));
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                                  content: Text(err.isEmpty ? '路由规则已热更新' : '热更新失败: $err'),
-                                ));
-                              }
-                            }
-                          },
-                          icon: const Icon(Icons.bolt, size: 15),
-                          label: const Text('热更新规则', style: TextStyle(fontSize: 12)),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton.icon(
-                          onPressed: () async {
-                            await _saveConfig();
-                            if (_lanProxyEnabled) await _toggleLanProxy(true);
-                          },
-                          icon: const Icon(Icons.refresh, size: 15),
-                          label: const Text('应用并重启', style: TextStyle(fontSize: 12)),
-                        ),
-                      ],
-                    ),
+                    Text('↓ ${_fmtBytesRate((_lanProxyStats['rx_bps'] ?? 0) as num)}  (峰 ${_fmtBytesRate((_lanProxyStats['peak_rx_bps'] ?? 0) as num)})', style: const TextStyle(fontSize: 11, color: Colors.green)),
+                    Text('↑ ${_fmtBytesRate((_lanProxyStats['tx_bps'] ?? 0) as num)}  (峰 ${_fmtBytesRate((_lanProxyStats['peak_tx_bps'] ?? 0) as num)})', style: const TextStyle(fontSize: 11, color: Colors.orange)),
                   ],
                 ),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(bottom: 8),
-                  title: Text('实时连接与诊断（活跃 ${_lanProxyConns.length} / 历史 ${_lanProxyHistory.length}）', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                SizedBox(
+                  height: 48,
+                  width: double.infinity,
+                  child: CustomPaint(painter: _LanProxySparklinePainter(_lanProxyRxHist, _lanProxyTxHist)),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '总计 ↓ ${_fmtBytesTotal((_lanProxyStats['rx_bytes'] ?? 0) as num)} / ↑ ${_fmtBytesTotal((_lanProxyStats['tx_bytes'] ?? 0) as num)}  ·  UDP 包 ${_lanProxyStats['udp_packets'] ?? 0}  ·  阻断 ${_lanProxyStats['blocked_conns'] ?? 0}  ·  规则 ${_lanProxyStats['rules_count'] ?? 0}',
+                  style: const TextStyle(fontSize: 10, color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
-                    Row(
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _refreshLanProxyTelemetry,
-                          icon: const Icon(Icons.sync, size: 14),
-                          label: const Text('刷新', style: TextStyle(fontSize: 11)),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: () async {
-                            final raw = await _engine.getLocalProxyHistoryRaw();
-                            await Clipboard.setData(ClipboardData(text: raw));
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已导出诊断历史 JSON 到剪贴板')));
-                            }
-                          },
-                          icon: const Icon(Icons.download, size: 14),
-                          label: const Text('导出 JSON', style: TextStyle(fontSize: 11)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    if (_lanProxyConns.isEmpty)
-                      const Text('当前无活跃连接', style: TextStyle(fontSize: 11, color: Colors.grey))
-                    else
-                      for (final c in _lanProxyConns.take(15))
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            '● [${c['proto']}/${c['route']}] ${c['client_ip']} → ${c['target']}  ↓${_fmtBytesTotal((c['rx_bytes'] ?? 0) as num)} ↑${_fmtBytesTotal((c['tx_bytes'] ?? 0) as num)}',
-                            style: const TextStyle(fontSize: 10, fontFamily: 'monospace'),
-                          ),
-                        ),
-                    if (_lanProxyHistory.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      const Text('最近记录：', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                      for (final h in _lanProxyHistory.take(15))
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 1),
-                          child: Text(
-                            '[${h['status']}] ${h['proto']} ${h['client_ip']} → ${h['target']} (${h['route']}, ${h['latency_ms'] ?? 0}ms)',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              color: h['status'] == 'ok' ? Colors.grey[700] : Colors.redAccent,
-                            ),
-                          ),
-                        ),
+                    for (final ip in (_lanProxyIps.isEmpty ? const <String>[] : _lanProxyIps)) ...[
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.copy, size: 13),
+                        label: Text('http://$ip:$portText', style: const TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final addr = 'http://$ip:$portText';
+                          Clipboard.setData(ClipboardData(text: addr));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                        },
+                      ),
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.copy, size: 13),
+                        label: Text('socks5://$ip:$portText', style: const TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final addr = 'socks5://$ip:$portText';
+                          Clipboard.setData(ClipboardData(text: addr));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                        },
+                      ),
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.auto_fix_high, size: 13),
+                        label: const Text('PAC URL', style: TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final pac = 'http://$ip:$portText/proxy.pac';
+                          Clipboard.setData(ClipboardData(text: pac));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 PAC: $pac')));
+                        },
+                      ),
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.terminal, size: 13),
+                        label: const Text('Shell', style: TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final cmd = 'export http_proxy=http://$ip:$portText https_proxy=http://$ip:$portText all_proxy=socks5://$ip:$portText';
+                          Clipboard.setData(ClipboardData(text: cmd));
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已复制 Shell 代理命令')));
+                        },
+                      ),
                     ],
+                    if (_lanProxyEnableMdns)
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.dns, size: 13),
+                        label: Text('$mdnsHost.local:$portText', style: const TextStyle(fontSize: 11)),
+                        onPressed: () {
+                          final addr = '$mdnsHost.local:$portText';
+                          Clipboard.setData(ClipboardData(text: addr));
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 mDNS: $addr')));
+                        },
+                      ),
                   ],
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: _saveConfig,
-                icon: const Icon(Icons.save),
-                label: const Text('保存配置'),
-              ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('高级设置（鉴权 / IP白名单 / mDNS / 路由规则）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _lanProxyUserCtrl,
+                        decoration: const InputDecoration(labelText: '用户名（Basic / RFC1929）', isDense: true),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _lanProxyPassCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(labelText: '密码（可选）', isDense: true),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _lanProxyCidrsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '客户端 IP/CIDR 白名单（留空不限，如 192.168.1.0/24）',
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _lanProxyMdnsCtrl,
+                        decoration: const InputDecoration(labelText: 'mDNS 主机名（不含 .local）', isDense: true),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('mDNS', style: TextStyle(fontSize: 11)),
+                      selected: _lanProxyEnableMdns,
+                      onSelected: (v) => setState(() => _lanProxyEnableMdns = v),
+                    ),
+                    const SizedBox(width: 4),
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('禁访内网', style: TextStyle(fontSize: 11)),
+                      selected: _lanProxyBlockLocal,
+                      onSelected: (v) => setState(() => _lanProxyBlockLocal = v),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _lanProxyRulesCtrl,
+                  maxLines: 4,
+                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    labelText: '自定义路由规则（每行：模式 动作 [目标]）',
+                    hintText: '*.local DIRECT\nads.example.com BLOCK\napi.test:80 REDIRECT 127.0.0.1:8080',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: () async {
+                        await _saveConfig();
+                        if (_lanProxyEnabled) {
+                          final err = await _engine.updateLocalProxyRules(_parseLanProxyRules(_lanProxyRulesCtrl.text));
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                              content: Text(err.isEmpty ? '路由规则已热更新' : '热更新失败: $err'),
+                            ));
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.bolt, size: 15),
+                      label: const Text('热更新规则', style: TextStyle(fontSize: 12)),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: () async {
+                        await _saveConfig();
+                        if (_lanProxyEnabled) await _toggleLanProxy(true);
+                      },
+                      icon: const Icon(Icons.save, size: 15),
+                      label: const Text('保存并应用', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            OutlinedButton.icon(
-              onPressed: () => _checkUpdate(silent: false),
-              icon: const Icon(Icons.system_update_alt),
-              label: Text('检查更新 (v$_appVersion)'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('实时连接与诊断（活跃 ${_lanProxyConns.length} / 历史 ${_lanProxyHistory.length}）', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                    ),
+                    IconButton(
+                      tooltip: '刷新',
+                      icon: const Icon(Icons.sync, size: 18),
+                      onPressed: _refreshLanProxyTelemetry,
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        final raw = await _engine.getLocalProxyHistoryRaw();
+                        await Clipboard.setData(ClipboardData(text: raw));
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已导出诊断历史 JSON 到剪贴板')));
+                        }
+                      },
+                      icon: const Icon(Icons.download, size: 14),
+                      label: const Text('导出 JSON', style: TextStyle(fontSize: 11)),
+                    ),
+                  ],
+                ),
+                if (_lanProxyConns.isEmpty)
+                  const Text('当前无活跃连接', style: TextStyle(fontSize: 11, color: Colors.grey))
+                else
+                  for (final c in _lanProxyConns.take(20))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        '● [${c['proto']}/${c['route']}] ${c['client_ip']} → ${c['target']}  ↓${_fmtBytesTotal((c['rx_bytes'] ?? 0) as num)} ↑${_fmtBytesTotal((c['tx_bytes'] ?? 0) as num)}',
+                        style: const TextStyle(fontSize: 10, fontFamily: 'monospace'),
+                      ),
+                    ),
+                if (_lanProxyHistory.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const Text('最近记录：', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                  for (final h in _lanProxyHistory.take(20))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 1),
+                      child: Text(
+                        '[${h['status']}] ${h['proto']} ${h['client_ip']} → ${h['target']} (${h['route']}, ${h['latency_ms'] ?? 0}ms)',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontFamily: 'monospace',
+                          color: h['status'] == 'ok' ? Colors.grey[700] : Colors.redAccent,
+                        ),
+                      ),
+                    ),
+                ],
+              ],
             ),
-          ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Card(
+          child: Padding(
+            padding: EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('多设备接入指引', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                SizedBox(height: 4),
+                Text('• iOS / macOS：Wi-Fi → 配置代理 → 自动，填入 PAC URL（或手动填入 IP + 端口）。', style: TextStyle(fontSize: 11)),
+                Text('• Windows：系统代理 → 使用设置脚本填入 PAC URL，或手动填入 HTTP 代理。', style: TextStyle(fontSize: 11)),
+                Text('• Switch / PS5 / Xbox：网络设置 → 代理服务器 → 使用，填入手机局域网 IP 与端口。', style: TextStyle(fontSize: 11)),
+                Text('• 共享其他 VPN：关闭本 App VPN，开启另一个 VPN（需允许局域网且不排除本 App），再开启此反代并选「智能跟随 VPN」。', style: TextStyle(fontSize: 11)),
+              ],
+            ),
+          ),
         ),
       ],
     );
   }
 
-  // 4. Debug 页（支持按服务筛选与关键词搜索）
   Widget _buildDebugPage() {
     final appLines = _appLogs.map((l) => '[app] $l').toList();
     final coreLines = _coreLogs.split('\n').where((l) => l.trim().isNotEmpty).toList();
@@ -3204,7 +3410,7 @@ class _HomePageState extends State<HomePage> {
             constraints: const BoxConstraints(maxWidth: 920),
             child: IndexedStack(
               index: _tabIndex,
-              children: [_buildStatusPage(), _buildRoutesPage(), _buildConfigPage(), _buildDebugPage()],
+              children: [_buildStatusPage(), _buildRoutesPage(), _buildConfigPage(), _buildProxyPage(), _buildDebugPage()],
             ),
           ),
         );
@@ -3224,6 +3430,7 @@ class _HomePageState extends State<HomePage> {
                         NavigationRailDestination(icon: Icon(Icons.dashboard), label: Text('状态')),
                         NavigationRailDestination(icon: Icon(Icons.alt_route), label: Text('路由')),
                         NavigationRailDestination(icon: Icon(Icons.settings), label: Text('配置')),
+                        NavigationRailDestination(icon: Icon(Icons.router), label: Text('反代')),
                         NavigationRailDestination(icon: Icon(Icons.bug_report), label: Text('Debug')),
                       ],
                     ),
@@ -3244,6 +3451,7 @@ class _HomePageState extends State<HomePage> {
                     NavigationDestination(icon: Icon(Icons.dashboard), label: '状态'),
                     NavigationDestination(icon: Icon(Icons.alt_route), label: '路由'),
                     NavigationDestination(icon: Icon(Icons.settings), label: '配置'),
+                    NavigationDestination(icon: Icon(Icons.router), label: '反代'),
                     NavigationDestination(icon: Icon(Icons.bug_report), label: 'Debug'),
                   ],
                 ),

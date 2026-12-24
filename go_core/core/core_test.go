@@ -357,3 +357,21 @@ func TestLocalProxyAdvancedFeatures(t *testing.T) {
 		t.Fatalf("unexpected conns JSON: %s", conns)
 	}
 }
+
+func TestNormalizeKCPEndpoint(t *testing.T) {
+	cases := map[string]string{
+		"https://s.private-link.cc.cd:10811":     "s.private-link.cc.cd:10811",
+		"http://s.private-link.cc.cd:10811/path": "s.private-link.cc.cd:10811",
+		"kcp://s.private-link.cc.cd":             "s.private-link.cc.cd:10811",
+		"s.private-link.cc.cd:10811":             "s.private-link.cc.cd:10811",
+		"s.private-link.cc.cd":                   "s.private-link.cc.cd:10811",
+		"[2001:db8::1]:10811":                    "[2001:db8::1]:10811",
+		"2001:db8::1":                            "[2001:db8::1]:10811",
+		"":                                       "",
+	}
+	for in, want := range cases {
+		if got := normalizeKCPEndpoint(in); got != want {
+			t.Fatalf("normalizeKCPEndpoint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -51,6 +51,8 @@ import VpnCore
                 result(MobileStartLocalProxyWithConfig(cfgJson))
             case "getLocalProxyStatus":
                 result(MobileGetLocalProxyStatusJSON())
+            case "getLocalLanIPs":
+                result([String]())
             case "getLocalProxyInterfaces":
                 result(MobileGetLocalProxyInterfacesJSON())
             case "getLocalProxyConns":
