@@ -270,10 +270,10 @@ class _HomePageState extends State<HomePage> {
           setState(() {
             _lanProxyIps = nativeIps.map((e) => e['ip'] ?? '').where((e) => e.isNotEmpty).toList();
             if (_lanProxyIfaces.isEmpty) {
-              _lanProxyIfaces = [
-                {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+              _lanProxyIfaces = <Map<String, dynamic>>[
+                <String, dynamic>{'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
                 {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
-                ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+                ...nativeIps.map((e) => <String, dynamic>{'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
                 {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
               ];
             }
@@ -421,10 +421,10 @@ class _HomePageState extends State<HomePage> {
       }.toList();
       final seenIface = <String>{};
       final ifaces = <Map<String, dynamic>>[];
-      for (final item in [
-        {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+      for (final item in <Map<String, dynamic>>[
+        <String, dynamic>{'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
         {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
-        ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+        ...nativeIps.map((e) => <String, dynamic>{'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
         ...goIfaces,
         {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
       ]) {
@@ -2883,13 +2883,13 @@ class _HomePageState extends State<HomePage> {
                         value: _lanProxyIfaces.any((e) => e['ip'] == _lanProxyBindIp) ? _lanProxyBindIp : '0.0.0.0',
                         decoration: const InputDecoration(labelText: '监听接口', isDense: true),
                         items: [
-                          if (_lanProxyIfaces.isEmpty) ...const [
-                            DropdownMenuItem(value: '0.0.0.0', child: Text('全部 IPv4 (0.0.0.0)', style: TextStyle(fontSize: 12))),
-                            DropdownMenuItem(value: '::', child: Text('全部双栈 (::)', style: TextStyle(fontSize: 12))),
-                            DropdownMenuItem(value: '127.0.0.1', child: Text('仅本机 (127.0.0.1)', style: TextStyle(fontSize: 12))),
+                          if (_lanProxyIfaces.isEmpty) ...const <DropdownMenuItem<String>>[
+                            DropdownMenuItem<String>(value: '0.0.0.0', child: Text('全部 IPv4 (0.0.0.0)', style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem<String>(value: '::', child: Text('全部双栈 (::)', style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem<String>(value: '127.0.0.1', child: Text('仅本机 (127.0.0.1)', style: TextStyle(fontSize: 12))),
                           ] else
                             for (final iface in _lanProxyIfaces)
-                              DropdownMenuItem(
+                              DropdownMenuItem<String>(
                                 value: (iface['ip'] ?? '0.0.0.0').toString(),
                                 child: Text((iface['label'] ?? iface['ip']).toString(), style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
                               ),
@@ -2951,10 +2951,10 @@ class _HomePageState extends State<HomePage> {
                         final goIfaces = await _engine.getLocalProxyInterfaces();
                         final seen = <String>{};
                         final merged = <Map<String, dynamic>>[];
-                        for (final item in [
-                          {'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
+                        for (final item in <Map<String, dynamic>>[
+                          <String, dynamic>{'name': 'all', 'ip': '0.0.0.0', 'label': '全部 IPv4 接口 (0.0.0.0)'},
                           {'name': 'all6', 'ip': '::', 'label': '全部双栈 IPv4/IPv6 (::)'},
-                          ...nativeIps.map((e) => {'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
+                          ...nativeIps.map((e) => <String, dynamic>{'name': e['name'] ?? 'lan', 'ip': e['ip'] ?? '', 'label': '${e['name'] ?? 'lan'} (${e['ip'] ?? ''})'}),
                           ...goIfaces,
                           {'name': 'lo', 'ip': '127.0.0.1', 'label': '仅本机 (127.0.0.1)'},
                         ]) {
