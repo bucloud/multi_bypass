@@ -1,3 +1,8 @@
+## v0.1.11
+- **新增手机端局域网共享代理（HTTP + SOCKS5 混合端口）**：新增 `go_core/core/local_proxy.go`，默认监听 `0.0.0.0:10809`（同一端口通过首字节探测同时支持 **HTTP/HTTPS CONNECT** 与 **SOCKS5**）。
+- **智能出站路由不绕过隧道**：在 `Pure (H3/H2/WSS)` 模式下直接复用活跃连接池转发；在 `WG / WG-over-WSS / WG-over-KCP` 模式下自动通过同步 WSS 代理转发至服务端出口（避免 Android 包名排除导致的绕过/回环）。
+- **配置页集成共享代理卡片**：支持开关启停、自定义端口、局域网接入开关，自动列出本机局域网 IP 并支持一键复制 `http://` 与 `socks5://` 代理地址。
+
 ## v0.1.10
 - **补齐 VPS 端 WG-over-KCP(+FEC 10/3) 内嵌服务**：在 `scripts/wg-wss-proxy` 新增 `kcp.go` 与 `-kcp-listen :10811` 参数（无需额外安装 `kcptun`），解包后直连转发给本地 `wg0`。
 - **移除 KCP 外层冗余 AES 加密**：因内层 WireGuard 已提供端到端 ChaCha20-Poly1305 加密，客户端与服务端统一改为 `block = nil`，消除二次加解密 CPU 开销。

@@ -188,6 +188,20 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(res) }
                         }.start()
                     }
+                    "startLocalProxy" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val port = (args?.get("port") as? Number)?.toInt() ?: 10809
+                        val allowLan = (args?.get("allow_lan") as? Boolean) ?: true
+                        val err = Mobile.startLocalProxy(port, allowLan)
+                        result.success(err)
+                    }
+                    "stopLocalProxy" -> {
+                        Mobile.stopLocalProxy()
+                        result.success(true)
+                    }
+                    "getLocalProxyStatus" -> {
+                        result.success(Mobile.getLocalProxyStatusJSON())
+                    }
                     "checkNetworkQuality" -> {
                         val nodeJson = call.arguments as? String ?: "{}"
                         Thread {

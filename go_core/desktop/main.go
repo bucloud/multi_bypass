@@ -280,6 +280,31 @@ func main() {
 		_, _ = w.Write([]byte(core.RankNodesJSON(body.NodesJSON)))
 	})
 
+	mux.HandleFunc("/local_proxy/start", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Port     int  `json:"port"`
+			AllowLAN bool `json:"allow_lan"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := core.StartLocalProxy(body.Port, body.AllowLAN); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyStatusJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/stop", func(w http.ResponseWriter, r *http.Request) {
+		core.StopLocalProxy()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyStatusJSON()))
+	})
+
+	mux.HandleFunc("/local_proxy/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(core.GetLocalProxyStatusJSON()))
+	})
+
 	mux.HandleFunc("/reset_penalties", func(w http.ResponseWriter, r *http.Request) {
 		core.ResetNodePenalties()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

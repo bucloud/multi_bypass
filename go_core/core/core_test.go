@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -293,5 +294,21 @@ func TestPureProtoScoreWeakNetBoost(t *testing.T) {
 	h2Score := pureProtoScore(PureProtoH2, 230)
 	if h3Score >= h2Score {
 		t.Fatalf("expected H3 (%d) to beat H2 (%d) under weak_net_boost", h3Score, h2Score)
+	}
+}
+
+func TestLocalProxyLifecycle(t *testing.T) {
+	if err := StartLocalProxy(18923, false); err != nil {
+		t.Fatalf("StartLocalProxy failed: %v", err)
+	}
+	defer StopLocalProxy()
+	st := GetLocalProxyStatusJSON()
+	if !strings.Contains(st, `"running":true`) || !strings.Contains(st, `"port":18923`) {
+		t.Fatalf("unexpected local proxy status: %s", st)
+	}
+	StopLocalProxy()
+	st2 := GetLocalProxyStatusJSON()
+	if !strings.Contains(st2, `"running":false`) {
+		t.Fatalf("expected stopped local proxy, got: %s", st2)
 	}
 }

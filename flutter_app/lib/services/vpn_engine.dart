@@ -216,6 +216,42 @@ class VpnEngine {
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
   }
 
+  Future<String> startLocalProxy({int port = 10809, bool allowLan = true}) async {
+    if (isDesktop) {
+      try {
+        await _desktopPost('/local_proxy/start', {'port': port, 'allow_lan': allowLan});
+        return '';
+      } catch (e) {
+        return e.toString();
+      }
+    }
+    final res = await _method.invokeMethod<String>('startLocalProxy', {'port': port, 'allow_lan': allowLan});
+    return res ?? '';
+  }
+
+  Future<void> stopLocalProxy() async {
+    if (isDesktop) {
+      try {
+        await _desktopPost('/local_proxy/stop', {});
+      } catch (_) {}
+      return;
+    }
+    await _method.invokeMethod('stopLocalProxy');
+  }
+
+  Future<Map<String, dynamic>> getLocalProxyStatus() async {
+    if (isDesktop) {
+      try {
+        final raw = await _desktopGet('/local_proxy/status');
+        return jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        return {};
+      }
+    }
+    final raw = await _method.invokeMethod<String>('getLocalProxyStatus');
+    return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> checkNetworkQuality(Map<String, dynamic> node) async {
     if (isDesktop) {
       final raw = await _desktopPost('/check_network_quality', {'node_json': jsonEncode(node)});

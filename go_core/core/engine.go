@@ -37,6 +37,7 @@ func NewEngine(ctx context.Context, tunFd int, mgr *TunnelManager, wl WhitelistC
 	r := NewRouter(wl)
 	SetActiveRouter(r)
 	SetActiveProtect(protect)
+	SetActiveTunnelManager(mgr)
 	dnsRewriter := NewDNSRewriter(wl, r, protect, stats)
 	if mgr != nil && mgr.ActiveMode() == ModePureProxy {
 		dnsRewriter.tunnelAllDNS = true

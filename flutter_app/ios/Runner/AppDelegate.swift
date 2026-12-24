@@ -38,6 +38,16 @@ import VpnCore
                     let res = MobileTestNode(nodeJson)
                     DispatchQueue.main.async { result(res) }
                 }
+            case "startLocalProxy":
+                let args = call.arguments as? [String: Any]
+                let port = Int32((args?["port"] as? Int) ?? 10809)
+                let allowLan = (args?["allow_lan"] as? Bool) ?? true
+                result(MobileStartLocalProxy(port, allowLan))
+            case "stopLocalProxy":
+                MobileStopLocalProxy()
+                result(true)
+            case "getLocalProxyStatus":
+                result(MobileGetLocalProxyStatusJSON())
             case "checkNetworkQuality":
                 let nodeJson = (call.arguments as? String) ?? "{}"
                 DispatchQueue.global().async {

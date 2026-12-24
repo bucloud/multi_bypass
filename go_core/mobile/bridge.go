@@ -79,6 +79,14 @@ func RankNodesJSON(nodesJSON string) string  { return core.RankNodesJSON(nodesJS
 func ResetPenalties()                        { core.ResetNodePenalties() }
 func GetAutoRouteStatusJSON() string         { return core.GetAutoRouteStatusJSON() }
 func ResetAutoRoutes()                       { core.ResetAutoRoutes() }
+func StartLocalProxy(port int32, allowLAN bool) string {
+	if err := core.StartLocalProxy(int(port), allowLAN); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+func StopLocalProxy()                        { core.StopLocalProxy() }
+func GetLocalProxyStatusJSON() string        { return core.GetLocalProxyStatusJSON() }
 func SetTuningConfig(cfgJSON string) string {
 	if err := core.SetTuningConfigJSON(cfgJSON); err != nil {
 		return err.Error()
@@ -103,6 +111,7 @@ func StopVPN() {
 	mgrRef = nil
 	mu.Unlock()
 
+	core.SetActiveTunnelManager(nil)
 	core.Logf("[bridge] StopVPN called")
 	if c != nil {
 		c()

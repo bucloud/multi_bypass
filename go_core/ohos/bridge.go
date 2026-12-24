@@ -190,3 +190,21 @@ func RankOhosNodesJSON(nodesJSON *C.char) *C.char {
 func ResetOhosPenalties() {
 	core.ResetNodePenalties()
 }
+
+//export StartOhosLocalProxy
+func StartOhosLocalProxy(port int32, allowLAN int32) *C.char {
+	if err := core.StartLocalProxy(int(port), allowLAN != 0); err != nil {
+		return C.CString(err.Error())
+	}
+	return C.CString("")
+}
+
+//export StopOhosLocalProxy
+func StopOhosLocalProxy() {
+	core.StopLocalProxy()
+}
+
+//export GetOhosLocalProxyStatusJSON
+func GetOhosLocalProxyStatusJSON() *C.char {
+	return C.CString(core.GetLocalProxyStatusJSON())
+}

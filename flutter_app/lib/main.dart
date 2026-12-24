@@ -76,6 +76,10 @@ class _HomePageState extends State<HomePage> {
   bool _enableTunnelIpv6 = false;
   bool _logTunnelFailures = false;
   bool _weakNetBoost = false;
+  bool _lanProxyEnabled = false;
+  bool _lanProxyAllowLan = true;
+  final _lanProxyPortCtrl = TextEditingController(text: '10809');
+  List<String> _lanProxyIps = const [];
   bool _checkingQuality = false;
   String _deviceId = '';
   String _status = 'DISCONNECTED';
@@ -230,6 +234,9 @@ class _HomePageState extends State<HomePage> {
       _wssConnsCtrl.text = (prefs.getInt('tune_wss_conns') ?? 6).toString();
       _logTunnelFailures = prefs.getBool('tune_log_tunnel_failures') ?? false;
       _weakNetBoost = prefs.getBool('tune_weak_net_boost') ?? false;
+      _lanProxyEnabled = prefs.getBool('lan_proxy_enabled') ?? false;
+      _lanProxyAllowLan = prefs.getBool('lan_proxy_allow_lan') ?? true;
+      _lanProxyPortCtrl.text = '${prefs.getInt('lan_proxy_port') ?? 10809}';
       _txQueueCtrl.text = (prefs.getInt('tune_tx_queue') ?? 4096).toString();
       _wsBufKbCtrl.text = (prefs.getInt('tune_ws_buf_kb') ?? 128).toString();
       _dialTimeoutCtrl.text = (prefs.getInt('tune_dial_timeout') ?? 6).toString();
@@ -252,6 +259,31 @@ class _HomePageState extends State<HomePage> {
     if (mounted) {
       setState(() => _hasLocationPerm = autoInfo['has_location_perm'] == true);
     }
+  }
+
+  Future<void> _toggleLanProxy(bool enable) async {
+    final port = int.tryParse(_lanProxyPortCtrl.text.trim()) ?? 10809;
+    if (enable) {
+      final err = await _engine.startLocalProxy(port: port, allowLan: _lanProxyAllowLan);
+      if (err.isNotEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('启动局域网代理失败: $err')));
+        }
+        return;
+      }
+      final st = await _engine.getLocalProxyStatus();
+      final ips = (st['lan_ips'] is List) ? (st['lan_ips'] as List).map((e) => e.toString()).toList() : <String>[];
+      setState(() {
+        _lanProxyEnabled = true;
+        _lanProxyIps = ips;
+      });
+      _addAppLog('局域网共享代理已启动 (HTTP+SOCKS5): ${_lanProxyAllowLan ? "0.0.0.0" : "127.0.0.1"}:$port IPs=$ips');
+    } else {
+      await _engine.stopLocalProxy();
+      setState(() => _lanProxyEnabled = false);
+      _addAppLog('局域网共享代理已停止');
+    }
+    await _saveConfig();
   }
 
   Future<void> _saveConfig() async {
@@ -293,6 +325,9 @@ class _HomePageState extends State<HomePage> {
     await prefs.setInt('tune_dial_timeout', tm['dial_timeout_s'] as int);
     await prefs.setBool('tune_log_tunnel_failures', _logTunnelFailures);
     await prefs.setBool('tune_weak_net_boost', _weakNetBoost);
+    await prefs.setBool('lan_proxy_enabled', _lanProxyEnabled);
+    await prefs.setBool('lan_proxy_allow_lan', _lanProxyAllowLan);
+    await prefs.setInt('lan_proxy_port', int.tryParse(_lanProxyPortCtrl.text.trim()) ?? 10809);
     await _engine.setTuningConfig(tm);
     await _engine.setAutoNetworkConfig(
       enabled: _autoRuleEnabled,
@@ -2515,6 +2550,84 @@ class _HomePageState extends State<HomePage> {
                     },
                     icon: Icon(_hasLocationPerm ? Icons.check_circle : Icons.location_on),
                     label: Text(_hasLocationPerm ? '位置权限已授权' : '授权位置权限（读 SSID 必需）'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('局域网共享代理（HTTP + SOCKS5）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                  subtitle: Text(
+                    _lanProxyEnabled
+                        ? '运行中：${_lanProxyAllowLan ? "0.0.0.0" : "127.0.0.1"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}'
+                        : '同端口混合支持 HTTP/HTTPS 与 SOCKS5，可供局域网其他设备接入',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: _lanProxyEnabled,
+                  onChanged: _toggleLanProxy,
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _lanProxyPortCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(labelText: '代理端口（默认 10809）', isDense: true),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    FilterChip(
+                      label: const Text('允许局域网接入', style: TextStyle(fontSize: 12)),
+                      selected: _lanProxyAllowLan,
+                      onSelected: (v) async {
+                        setState(() => _lanProxyAllowLan = v);
+                        if (_lanProxyEnabled) {
+                          await _toggleLanProxy(true);
+                        } else {
+                          await _saveConfig();
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                if (_lanProxyEnabled) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final ip in (_lanProxyIps.isEmpty ? ['127.0.0.1'] : _lanProxyIps)) ...[
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.copy, size: 14),
+                          label: Text('http://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
+                          onPressed: () {
+                            final addr = 'http://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
+                            Clipboard.setData(ClipboardData(text: addr));
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                          },
+                        ),
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.copy, size: 14),
+                          label: Text('socks5://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
+                          onPressed: () {
+                            final addr = 'socks5://$ip:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}';
+                            Clipboard.setData(ClipboardData(text: addr));
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制 $addr')));
+                          },
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ],
