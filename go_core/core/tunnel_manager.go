@@ -138,6 +138,7 @@ func (m *TunnelManager) StartRealTunnel(onRx func([]byte)) error {
 		m.activeEndpoint = m.aliveEndpoints[0]
 		return nil
 	}
+	SetNodeFakeIPBypass(m.node)
 	if m.activeMode == ModePureProxy && m.pureProto == PureProtoUpstream {
 		pt, err := StartUpstreamProxyTunnel(m.node.UpstreamProxy, onRx)
 		if err != nil {
@@ -222,6 +223,7 @@ func (m *TunnelManager) Close() {
 	if wss != nil {
 		wss.Close()
 	}
+	fakeIPPool.Reset()
 	if kcpT != nil {
 		kcpT.Close()
 	}

@@ -36,14 +36,27 @@ class PacketTunnelProvider: NEPacketTunnelProvider, MobilePlatformBridgeProtocol
             clientIpv6 = String(parts[0])
             if parts.count == 2, let p = Int(parts[1]) { prefixV6 = p }
         }
+        var customDns = "8.8.8.8"
+        if let tuningJson = defaults?.string(forKey: "tuning_json"),
+           let tData = tuningJson.data(using: .utf8),
+           let tObj = try? JSONSerialization.jsonObject(with: tData) as? [String: Any],
+           let dVal = (tObj["custom_dns"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !dVal.isEmpty {
+            customDns = dVal
+        } else if let data = nodeJson.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let dVal = (obj["custom_dns"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !dVal.isEmpty {
+            customDns = dVal
+        }
         if !clientIpv6.isEmpty {
             let ipv6 = NEIPv6Settings(addresses: [clientIpv6], networkPrefixLengths: [NSNumber(value: prefixV6)])
             ipv6.includedRoutes = [NEIPv6Route.default()]
             ipv6.excludedRoutes = excludedCIDRs.compactMap { parseCIDRv6($0) }
             settings.ipv6Settings = ipv6
-            settings.dnsSettings = NEDNSSettings(servers: ["8.8.8.8", "2001:4860:4860::8888"])
+            settings.dnsSettings = NEDNSSettings(servers: [customDns, "2001:4860:4860::8888"])
         } else {
-            settings.dnsSettings = NEDNSSettings(servers: ["8.8.8.8"])
+            settings.dnsSettings = NEDNSSettings(servers: [customDns])
         }
         settings.mtu = NSNumber(value: tunMtu)
 

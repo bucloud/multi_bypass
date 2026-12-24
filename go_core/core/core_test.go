@@ -393,3 +393,28 @@ func TestTuningDNSDefaults(t *testing.T) {
 		t.Fatalf("expected default DNSMode=local, got %q", def.DNSMode)
 	}
 }
+
+func TestFakeIPPoolAllocLookupReset(t *testing.T) {
+	fakeIPPool.Reset()
+	defer fakeIPPool.Reset()
+
+	ip1 := fakeIPPool.Alloc("example.com.")
+	ip2 := fakeIPPool.Alloc("EXAMPLE.COM")
+	if ip1 == nil || ip2 == nil || !ip1.Equal(ip2) {
+		t.Fatalf("expected stable FakeIP allocation, got %v vs %v", ip1, ip2)
+	}
+	if got := ResolveFakeIPTarget(ip1.String() + ":443"); got != "example.com:443" {
+		t.Fatalf("expected example.com:443, got %q", got)
+	}
+	SetNodeFakeIPBypass(NodeConfig{
+		H2Fallback:    "https://vps.example.org:10810",
+		UpstreamProxy: "socks5://proxy.local:10809",
+	})
+	if !fakeIPPool.IsBypassDomain("vps.example.org") || !fakeIPPool.IsBypassDomain("sub.local") {
+		t.Fatal("expected node domain and .local to bypass FakeIP")
+	}
+	fakeIPPool.Reset()
+	if _, ok := fakeIPPool.LookupIP(ip1.String()); ok {
+		t.Fatal("expected FakeIP mapping cleared after Reset")
+	}
+}

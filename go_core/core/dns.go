@@ -83,8 +83,32 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 		}
 	}
 
-	// 3. 纯代理(H3/H2/WSS)模式无 WG UDP 隧道，使用 DoH 代理解析，避免 DNS 丢包
+	// 3. 纯代理(H3/H2/WSS) 与 上游代理(Tun2Proxy) 模式无 WG UDP 隧道，统一按 CoreTuningConfig.DNSMode 处理
 	if d.tunnelAllDNS {
+		cfg := GetTuningConfig()
+		if cfg.DNSMode == "remote" && !fakeIPPool.IsBypassDomain(qname) {
+			if qtype == 1 {
+				if fip := fakeIPPool.Alloc(qname); fip != nil {
+					if resp := buildFakeARecordResponse(dnsPayload, qend, fip); len(resp) > 0 {
+						return wrapUDPIPv4Response(ipPkt, ihl, resp), true
+					}
+				}
+			} else if qtype == 28 {
+				if resp := buildEmptyNoErrorResponse(dnsPayload, qend); len(resp) > 0 {
+					return wrapUDPIPv4Response(ipPkt, ihl, resp), true
+				}
+			}
+		} else if cfg.DNSMode == "local" {
+			localDNS := strings.TrimSpace(cfg.CustomDNS)
+			if localDNS != "" {
+				if _, _, err := net.SplitHostPort(localDNS); err != nil {
+					localDNS = net.JoinHostPort(strings.Trim(localDNS, "[]"), "53")
+				}
+				if respPayload, err := d.forwardDNS(dnsPayload, localDNS); err == nil && len(respPayload) > 0 {
+					return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
+				}
+			}
+		}
 		respPayload, err := ResolveDNSWireOverHTTPS(context.Background(), dnsPayload, d.protect)
 		if err == nil && len(respPayload) > 0 {
 			return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true

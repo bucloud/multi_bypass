@@ -521,6 +521,8 @@ func (p *PureProxyTunnel) bridgeTCPConn(local net.Conn, target string) {
 		_ = local.Close()
 	}()
 
+	target = ResolveFakeIPTarget(target)
+
 	switch p.proto {
 	case PureProtoUpstream:
 		p.bridgeViaUpstream(local, target)
