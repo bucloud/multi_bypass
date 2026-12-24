@@ -1,4 +1,4 @@
-# v0.1.11
+# v0.1.12
 
 ## 新功能
 - **局域网共享代理（Every Proxy+ 增强版）**：同端口（默认 `10809`）混合支持 **HTTP / HTTPS CONNECT / SOCKS4 / SOCKS4a / SOCKS5（TCP + UDP ASSOCIATE）**，内置 **`/proxy.pac` 自动配置服务**（自动绕过局域网及 `DIRECT` 规则）与 **`multivpn.local` mDNS 广播**，无需额外桥接 App 即可将本机 VPN 隧道共享给 PC、Mac、Switch、PS5、iOS 等同局域网设备。
