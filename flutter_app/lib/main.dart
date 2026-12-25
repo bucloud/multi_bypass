@@ -1595,7 +1595,7 @@ class _HomePageState extends State<HomePage> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('下行 RX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green)),
+                                const Text('下载 RX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.green)),
                                 Text('${_fmtBytes(rxBps)}/s', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                               ],
                             ),
@@ -1621,7 +1621,7 @@ class _HomePageState extends State<HomePage> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                const Text('上行 TX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue)),
+                                const Text('上传 TX', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.blue)),
                                 Text('${_fmtBytes(txBps)}/s', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                               ],
                             ),
@@ -2188,6 +2188,11 @@ class _HomePageState extends State<HomePage> {
                     Text('路由与分流规则', style: Theme.of(context).textTheme.titleMedium),
                   ],
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  '决定哪些网站/IP 走 VPN 通道、哪些直接联网；不确定时保持「绕过白名单」即可。',
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
                 const Divider(),
                 DropdownButtonFormField<String>(
                   value: _routeMode,
@@ -2424,6 +2429,11 @@ class _HomePageState extends State<HomePage> {
                   '当前策略: ${_routeModeLabel(_routeMode)} · 代理 ${tunCidrs.length + tunDomains.length} 项 · 白名单 ${wlCidrCount + wlDomainCount} 项 · 系统路由 ${sysRoutes.length} 条',
                   style: const TextStyle(fontSize: 12),
                 ),
+                const SizedBox(height: 2),
+                Text(
+                  '以下仅供查看当前已生效的规则与系统路由，一般无需手动修改。',
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
                 if (_routeMode == 'auto_route')
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -2521,6 +2531,10 @@ class _HomePageState extends State<HomePage> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 6),
+          child: Text('基础配置（新手只需填这里）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.primary)),
+        ),
         // 模块一：节点与连接通道
         Card(
           child: Padding(
@@ -2532,7 +2546,7 @@ class _HomePageState extends State<HomePage> {
                   children: [
                     const Icon(Icons.dns_outlined, size: 20),
                     const SizedBox(width: 8),
-                    Expanded(child: Text('API 源与高级参数', style: Theme.of(context).textTheme.titleMedium)),
+                    Expanded(child: Text('节点源配置', style: Theme.of(context).textTheme.titleMedium)),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -2637,19 +2651,27 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
 
-                  Row(
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('节点调度权重（进阶）', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                    subtitle: Text('优先级 P${_nodePriorityCtrl.text} · 权重 W${_nodeWeightCtrl.text}（一般保持默认）', style: const TextStyle(fontSize: 12)),
                     children: [
-                      Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '优先级'))),
-                      const SizedBox(width: 8),
-                      Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '权重'))),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () async {
-                          await _engine.resetPenalties();
-                          await _loadNodes();
-                        },
-                        child: const Text('清零惩罚'),
+                      Row(
+                        children: [
+                          Expanded(child: TextField(controller: _nodePriorityCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '优先级（越小越优先）'))),
+                          const SizedBox(width: 8),
+                          Expanded(child: TextField(controller: _nodeWeightCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '权重'))),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: () async {
+                              await _engine.resetPenalties();
+                              await _loadNodes();
+                            },
+                            child: const Text('清零惩罚'),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 6),
                     ],
                   ),
                 ] else ...[
@@ -2754,7 +2776,11 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 12),
 
-        // 模块三：网络自动化
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 6),
+          child: Text('进阶选项（按需开启，不影响默认使用）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodySmall?.color)),
+        ),
+        // 模块二：DNS 解析与上游代理
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -2763,74 +2789,16 @@ class _HomePageState extends State<HomePage> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.wifi_tethering, size: 20),
+                    const Icon(Icons.dns, size: 20),
                     const SizedBox(width: 8),
-                    Expanded(
-                      child: Text('网络自动化规则', style: Theme.of(context).textTheme.titleMedium),
-                    ),
-                    Text(
-                      _autoRuleEnabled ? '已在状态页开启' : '未开启（在状态页切换）',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    Expanded(child: Text('DNS 解析设置', style: Theme.of(context).textTheme.titleMedium)),
                   ],
                 ),
-                const Divider(),
-                ...[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('4G/5G 自动开启'),
-                    value: _autoOnCellular,
-                    onChanged: (v) => setState(() => _autoOnCellular = v),
-                  ),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    value: _autoWifiPolicy,
-                    decoration: const InputDecoration(labelText: 'Wi-Fi 策略'),
-                    items: const [
-                      DropdownMenuItem(value: 'whitelist_bypass', child: Text('陌生 Wi-Fi 开启 / 白名单断开')),
-                      DropdownMenuItem(value: 'whitelist_connect', child: Text('仅白名单 Wi-Fi 开启')),
-                      DropdownMenuItem(value: 'ignore', child: Text('忽略 Wi-Fi')),
-                    ],
-                    onChanged: (v) => setState(() => _autoWifiPolicy = v ?? 'whitelist_bypass'),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _trustedSsidCtrl,
-                    decoration: InputDecoration(
-                      labelText: '白名单 Wi-Fi (SSID)',
-                      hintText: '例如: Home_5G, Office_WiFi',
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.wifi_find),
-                        tooltip: '填入当前 Wi-Fi SSID',
-                        onPressed: _fillCurrentWifiSsid,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      await _engine.requestLocationPermission();
-                      final info = await _engine.getCurrentWifiSsid();
-                      if (mounted) {
-                        setState(() => _hasLocationPerm = info['has_perm'] == true);
-                      }
-                    },
-                    icon: Icon(_hasLocationPerm ? Icons.check_circle : Icons.location_on),
-                    label: Text(_hasLocationPerm ? '位置权限已授权' : '授权位置权限（读 SSID 必需）'),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('DNS 解析与上游代理（Tun2Proxy 全局）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text(
+                  '访问 Google 被跳到 .cn 时，可切换到「远程 DNS 解析」或在下方填 8.8.8.8。',
+                  style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 6,
@@ -2867,29 +2835,101 @@ class _HomePageState extends State<HomePage> {
                     isDense: true,
                   ),
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _upstreamProxyCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '上游 SOCKS5 / HTTP 代理（Tun2Proxy 全局模式用）',
-                    hintText: 'socks5://192.168.1.23:10809',
-                    isDense: true,
+                const SizedBox(height: 4),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  initiallyExpanded: _upstreamProxyCtrl.text.trim().isNotEmpty,
+                  title: const Text('上游代理 Tun2Proxy（全系统含 SSH 全局接管）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+                  subtitle: Text(
+                    _upstreamProxyCtrl.text.trim().isEmpty
+                        ? '留空不启用 · 在「状态页」把通道切到「上游代理」生效'
+                        : '已配置：${_upstreamProxyCtrl.text.trim()}',
+                    style: const TextStyle(fontSize: 11),
+                    overflow: TextOverflow.ellipsis,
                   ),
+                  children: [
+                    Text(
+                      '可将本机所有流量（含浏览器与 SSH）透明转发到另一台设备开启的「反代」地址（SOCKS5/HTTP）。',
+                      style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+                    ),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: _upstreamProxyCtrl,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: '上游 SOCKS5 / HTTP 代理地址',
+                        hintText: 'socks5://192.168.1.23:10809',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
+        // 模块三：网络自动化（默认折叠）
         Card(
-          child: ListTile(
-            dense: true,
-            leading: const Icon(Icons.router),
-            title: const Text('局域网共享代理（增强版）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-            subtitle: Text(_lanProxyEnabled ? '运行中：${_lanProxyIps.isNotEmpty ? _lanProxyIps.first : "未检测到局域网IP"}:${_lanProxyPortCtrl.text.trim().isEmpty ? "10809" : _lanProxyPortCtrl.text.trim()}' : '已迁移至底部「反代」独立界面', style: const TextStyle(fontSize: 11)),
-            trailing: TextButton(
-              onPressed: () => setState(() => _tabIndex = 3),
-              child: const Text('前往管理 →'),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              initiallyExpanded: _autoRuleEnabled,
+              leading: const Icon(Icons.wifi_tethering, size: 20),
+              title: const Text('网络自动化规则', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                _autoRuleEnabled
+                    ? '已在状态页开启 · ${_autoOnCellular ? '4G/5G 自动开' : '仅 Wi-Fi 策略'}'
+                    : '未开启 · 按 Wi-Fi / 4G/5G 自动启停 VPN（状态页总开关）',
+                style: const TextStyle(fontSize: 11),
+              ),
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('4G/5G 自动开启'),
+                  value: _autoOnCellular,
+                  onChanged: (v) => setState(() => _autoOnCellular = v),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: _autoWifiPolicy,
+                  decoration: const InputDecoration(labelText: 'Wi-Fi 策略'),
+                  items: const [
+                    DropdownMenuItem(value: 'whitelist_bypass', child: Text('陌生 Wi-Fi 开启 / 白名单断开')),
+                    DropdownMenuItem(value: 'whitelist_connect', child: Text('仅白名单 Wi-Fi 开启')),
+                    DropdownMenuItem(value: 'ignore', child: Text('忽略 Wi-Fi')),
+                  ],
+                  onChanged: (v) => setState(() => _autoWifiPolicy = v ?? 'whitelist_bypass'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _trustedSsidCtrl,
+                  decoration: InputDecoration(
+                    labelText: '白名单 Wi-Fi (SSID)',
+                    hintText: '例如: Home_5G, Office_WiFi',
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.wifi_find),
+                      tooltip: '填入当前 Wi-Fi SSID',
+                      onPressed: _fillCurrentWifiSsid,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await _engine.requestLocationPermission();
+                    final info = await _engine.getCurrentWifiSsid();
+                    if (mounted) {
+                      setState(() => _hasLocationPerm = info['has_perm'] == true);
+                    }
+                  },
+                  icon: Icon(_hasLocationPerm ? Icons.check_circle : Icons.location_on),
+                  label: Text(_hasLocationPerm ? '位置权限已授权' : '授权位置权限（读 SSID 必需）'),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
           ),
         ),
@@ -2921,26 +2961,17 @@ class _HomePageState extends State<HomePage> {
     final portText = _lanProxyPortCtrl.text.trim().isEmpty ? '10809' : _lanProxyPortCtrl.text.trim();
     final primaryIp = _lanProxyIps.isNotEmpty ? _lanProxyIps.first : '';
     final mdnsHost = _lanProxyMdnsCtrl.text.trim().isEmpty ? 'multivpn' : _lanProxyMdnsCtrl.text.trim();
+    final modeDesc = _lanProxyRouteMode == 'tunnel'
+        ? '强制隧道：只走本 App 自己的 VPN 隧道；未连上或断线直接拒绝，绝不泄露直连。'
+        : _lanProxyRouteMode == 'direct'
+            ? '仅分享直连：绕过本 App VPN，直接分享手机当前的 Wi-Fi / 4G / 5G 原始网络。'
+            : '智能跟随 VPN：本 App 已连 VPN 就走隧道；没连本 App VPN 时走系统默认网络（可共享手机上的另一个 VPN）。';
+    final hasAuth = _lanProxyUserCtrl.text.trim().isNotEmpty;
+    final cidrCount = _lanProxyCidrsCtrl.text.trim().isEmpty ? 0 : _lanProxyCidrsCtrl.text.split(',').where((e) => e.trim().isNotEmpty).length;
+    final ruleCount = _lanProxyRulesCtrl.text.split('\n').where((e) => e.trim().isNotEmpty && !e.trim().startsWith('#')).length;
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('多设备接入指引', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                SizedBox(height: 4),
-                Text('• iOS / macOS：Wi-Fi → 配置代理 → 自动，填入 PAC URL（或手动填入 IP + 端口）。', style: TextStyle(fontSize: 11)),
-                Text('• Windows：系统代理 → 使用设置脚本填入 PAC URL，或手动填入 HTTP 代理。', style: TextStyle(fontSize: 11)),
-                Text('• Switch / PS5 / Xbox：网络设置 → 代理服务器 → 使用，填入手机局域网 IP 与端口。', style: TextStyle(fontSize: 11)),
-                Text('• 共享其他 VPN：关闭本 App VPN，开启另一个 VPN（需允许局域网且不排除本 App），再开启此反代并选「智能跟随 VPN」。', style: TextStyle(fontSize: 11)),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -2953,7 +2984,7 @@ class _HomePageState extends State<HomePage> {
                   subtitle: Text(
                     _lanProxyEnabled
                         ? '运行中：${_lanProxyStats['bind_addr'] ?? "$_lanProxyBindIp:$portText"}  ·  活跃 ${_lanProxyStats['active_conns'] ?? 0} / 总计 ${_lanProxyStats['total_conns'] ?? 0}'
-                        : '同端口混合：HTTP/HTTPS · SOCKS4/4a · SOCKS5(TCP+UDP) · PAC · mDNS',
+                        : '让电脑 / 平板 / 游戏机借用这台设备的网络（HTTP/HTTPS · SOCKS4/5 · PAC）',
                     style: const TextStyle(fontSize: 11),
                   ),
                   value: _lanProxyEnabled,
@@ -3005,6 +3036,8 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                const Text('代理出口模式：', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
@@ -3067,10 +3100,73 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.55),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(modeDesc, style: const TextStyle(fontSize: 11)),
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.withOpacity(0.45)),
+                  ),
+                  child: const Text(
+                    '⚠️ 浏览器无法上网但 curl 能通？请检查电脑「本地网络」权限（macOS：系统设置 → 隐私与安全性 → 本地网络 → 勾选 Chrome/Safari/Edge），且代理主机栏只填纯 IP 不带 http://。',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
                 if (primaryIp.isEmpty) ...[
                   const SizedBox(height: 8),
                   const Text('未检测到局域网 Wi-Fi/热点 IP，请先连接 Wi-Fi 或开启手机热点后点击「刷新网卡 IP」。', style: TextStyle(fontSize: 11, color: Colors.orange)),
                 ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              initiallyExpanded: !_lanProxyEnabled,
+              leading: const Icon(Icons.help_outline, size: 19),
+              title: const Text('使用指引与 3 种代理模式说明', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+              subtitle: const Text('iOS / macOS / Windows / Switch / 共享其他 VPN', style: TextStyle(fontSize: 11)),
+              children: const [
+                Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('【3 种代理出口模式】', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      SizedBox(height: 3),
+                      Text('• 智能跟随 VPN：本 App 已连 VPN 就走隧道；没连本 App VPN 时走系统默认网络（可用来共享手机上的另一个 VPN）。', style: TextStyle(fontSize: 11)),
+                      Text('• 强制隧道：只走本 App 自己的 VPN 隧道，断线直接拒绝，绝不泄露直连。', style: TextStyle(fontSize: 11)),
+                      Text('• 仅分享直连：绕过本 App VPN，直接分享手机当前的 Wi-Fi / 4G / 5G 原始网络。', style: TextStyle(fontSize: 11)),
+                      SizedBox(height: 8),
+                      Text('【多设备接入方式】', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      SizedBox(height: 3),
+                      Text('• iOS / macOS：Wi-Fi → 配置代理 → 自动，填入 PAC URL（或手动填 IP + 端口）。', style: TextStyle(fontSize: 11)),
+                      Text('• Windows：系统代理 → 使用设置脚本填入 PAC URL，或手动填 HTTP 代理。', style: TextStyle(fontSize: 11)),
+                      Text('• Switch / PS5 / Xbox：网络设置 → 代理服务器 → 使用，填入手机 IP 与端口。', style: TextStyle(fontSize: 11)),
+                      Text('• 共享手机上其他 VPN：关闭本 App VPN，开启另一个 VPN（需允许局域网且不排除本 App），再开启此反代并选「智能跟随 VPN」。', style: TextStyle(fontSize: 11)),
+                      SizedBox(height: 8),
+                      Text('【全局接管（含浏览器与 SSH）】', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      SizedBox(height: 3),
+                      Text('• 系统代理只管部分 App，SSH/终端默认不走。如需整机全局走此代理，可在电脑上也安装本 App → 配置页「上游代理」填入 socks5://手机IP:端口 → 状态页切到「上游代理」连接即可。', style: TextStyle(fontSize: 11)),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -3169,12 +3265,16 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('高级设置（鉴权 / IP白名单 / mDNS / 路由规则）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                '${hasAuth ? "已开鉴权" : "未开鉴权"} · mDNS ${_lanProxyEnableMdns ? "开" : "关"} · 白名单 $cidrCount 项 · 规则 $ruleCount 条',
+                style: const TextStyle(fontSize: 11),
+              ),
               children: [
-                const Text('高级设置（鉴权 / IP白名单 / mDNS / 路由规则）', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Row(
                   children: [
                     Expanded(
@@ -3267,6 +3367,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
               ],
             ),
           ),
@@ -3274,15 +3375,15 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text('实时连接与诊断（活跃 ${_lanProxyConns.length} / 历史 ${_lanProxyHistory.length}）', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+              subtitle: const Text('排查失败原因、查看活跃连接、导出 JSON（平时无需展开）', style: TextStyle(fontSize: 11)),
               children: [
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    Expanded(
-                      child: Text('实时连接与诊断（活跃 ${_lanProxyConns.length} / 历史 ${_lanProxyHistory.length}）', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                    ),
                     IconButton(
                       tooltip: '刷新',
                       icon: const Icon(Icons.sync, size: 18),
@@ -3386,7 +3487,17 @@ class _HomePageState extends State<HomePage> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              '仅供排查连接问题或反馈 Bug 使用，平时无需关注；开启「记录转发失败」可捕获详细错误。',
+              style: TextStyle(fontSize: 11, color: Theme.of(context).textTheme.bodySmall?.color),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
