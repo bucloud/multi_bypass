@@ -84,8 +84,14 @@ func (d *DNSRewriter) HandleUDPPacket(ipPkt []byte) ([]byte, bool) {
 	}
 
 	// 3. 纯代理(H3/H2/WSS) 与 上游代理(Tun2Proxy) 模式无 WG UDP 隧道，统一按 CoreTuningConfig.DNSMode 处理
+	// 轻量域名分流：国内(.cn)及直连白名单域名优先走本地 DNS，避免远程 FakeIP 导致国内 CDN 慢速
 	if d.tunnelAllDNS {
 		cfg := GetTuningConfig()
+		if cfg.DNSMode == "remote" && d.isDirectSplitDomain(qname) {
+			if respPayload, err := d.forwardDNS(dnsPayload, d.directDNS); err == nil && len(respPayload) > 0 {
+				return wrapUDPIPv4Response(ipPkt, ihl, respPayload), true
+			}
+		}
 		if cfg.DNSMode == "remote" && !fakeIPPool.IsBypassDomain(qname) {
 			if qtype == 1 {
 				if fip := fakeIPPool.Alloc(qname); fip != nil {
@@ -346,7 +352,7 @@ func (d *DNSRewriter) HandleUDPPacketAsync(ipPkt []byte, onAsyncResp func([]byte
 			}
 		}
 	}
-	if d.router != nil && !isTunnelDomain {
+	if (d.router != nil && !isTunnelDomain) || d.isDirectSplitDomain(qname) {
 		if d.stats != nil {
 			d.stats.IncBypass()
 		}
@@ -460,4 +466,19 @@ func (d *DNSRewriter) learnDNSAnswers(dnsPayload []byte) {
 		}
 		idx += rdlen
 	}
+}
+
+// isDirectSplitDomain 轻量 DNS 域名分流策略：.cn 域名或命中白名单域名的查询始终优先走本地直连 DNS
+func (d *DNSRewriter) isDirectSplitDomain(qname string) bool {
+	q := normalizeDomainRule(qname)
+	if q == "" {
+		return false
+	}
+	if q == "cn" || strings.HasSuffix(q, ".cn") {
+		return true
+	}
+	if d.router != nil && d.router.ShouldBypassDomain(q) {
+		return true
+	}
+	return false
 }

@@ -418,3 +418,71 @@ func TestFakeIPPoolAllocLookupReset(t *testing.T) {
 		t.Fatal("expected FakeIP mapping cleared after Reset")
 	}
 }
+
+func TestSOCKS5UDPHeaderEncodeDecode(t *testing.T) {
+	targets := []string{
+		"8.8.8.8:53",
+		"example.com:443",
+		"[2001:4860:4860::8888]:53",
+	}
+	payload := []byte("hello-udp")
+	for _, tgt := range targets {
+		hdr, err := encodeSOCKS5UDPHeader(tgt)
+		if err != nil {
+			t.Fatalf("encodeSOCKS5UDPHeader(%q) err=%v", tgt, err)
+		}
+		pkt := append(append([]byte(nil), hdr...), payload...)
+		gotTarget, gotPayload, err := decodeSOCKS5UDPDatagram(pkt)
+		if err != nil {
+			t.Fatalf("decodeSOCKS5UDPDatagram(%q) err=%v", tgt, err)
+		}
+		if gotTarget != tgt || string(gotPayload) != string(payload) {
+			t.Fatalf("round-trip mismatch for %q: got target=%q payload=%q", tgt, gotTarget, string(gotPayload))
+		}
+	}
+}
+
+func TestParseRuleSetText(t *testing.T) {
+	raw := `
+# comment line
+1.1.1.0/24
+192.168.1.1 // inline comment
+IP-CIDR,10.0.0.0/8,no-resolve
+DOMAIN-SUFFIX,openai.com
+github.com
+`
+	cidrs, doms := ParseRuleSetText(raw)
+	if len(cidrs) != 3 {
+		t.Fatalf("expected 3 cidrs, got %v", cidrs)
+	}
+	if len(doms) != 2 || doms[0] != "openai.com" || doms[1] != "github.com" {
+		t.Fatalf("unexpected domains: %v", doms)
+	}
+}
+
+func TestSelectBestNode(t *testing.T) {
+	nodes := []NodeConfig{
+		{ID: "a", Priority: 100, Penalty: 0},
+		{ID: "b", Priority: 100, Penalty: 0},
+		{ID: "c", Priority: 50, Penalty: 0},
+	}
+	health := map[string]NodeHealthSnapshot{
+		"a": {NodeID: "a", Alive: true, RTTMs: 25},
+		"b": {NodeID: "b", Alive: true, RTTMs: 120},
+		"c": {NodeID: "c", Alive: false, RTTMs: -1},
+	}
+	best := SelectBestNode(nodes, health)
+	if best == nil || best.ID != "a" {
+		t.Fatalf("expected node a (alive, low RTT), got %+v", best)
+	}
+}
+
+func TestIsDirectSplitDomain(t *testing.T) {
+	d := &DNSRewriter{}
+	if !d.isDirectSplitDomain("www.baidu.cn") {
+		t.Fatal("expected .cn domain to use direct DNS")
+	}
+	if d.isDirectSplitDomain("www.google.com") {
+		t.Fatal("expected google.com not to match direct split")
+	}
+}

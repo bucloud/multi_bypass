@@ -25,6 +25,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -343,7 +344,7 @@ func StartUpstreamProxyTunnel(rawUpstream string, onRx func([]byte)) (*PureProxy
 	ep := channel.New(1024, uint32(mtu), "")
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
 	if tcpipErr := s.CreateNIC(1, ep); tcpipErr != nil {
 		cancel()
@@ -384,6 +385,27 @@ func StartUpstreamProxyTunnel(rawUpstream string, onRx func([]byte)) (*PureProxy
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, fwd.HandlePacket)
 
+	udpFwd := udp.NewForwarder(s, func(r *udp.ForwarderRequest) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				Logf("[upstream] udpFwd panic recovered: %v", rec)
+			}
+		}()
+		id := r.ID()
+		var wq waiter.Queue
+		udpEP, fErr := r.CreateEndpoint(&wq)
+		if fErr != nil {
+			return
+		}
+		clientConn := gonet.NewUDPConn(s, &wq, udpEP)
+		if clientConn == nil {
+			return
+		}
+		target := net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort)))
+		go pt.bridgeUDPUpstream(clientConn, target)
+	})
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
+
 	go func() {
 		for {
 			pkt := ep.ReadContext(ctx)
@@ -405,4 +427,273 @@ func StartUpstreamProxyTunnel(rawUpstream string, onRx func([]byte)) (*PureProxy
 
 	Logf("[upstream] 已启动 Tun2Proxy (%s) -> %s (dns_mode=%s, custom_dns=%q)", up.scheme, up.addr, cfg.DNSMode, cfg.CustomDNS)
 	return pt, nil
+}
+
+// encodeSOCKS5UDPHeader 按 RFC 1928 编码 SOCKS5 UDP 数据报头: RSV(2) + FRAG(1) + ATYP(1) + DST.ADDR + DST.PORT(2)
+func encodeSOCKS5UDPHeader(target string) ([]byte, error) {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("UDP 目标端口无效: %s", target)
+	}
+	hdr := make([]byte, 0, 32)
+	hdr = append(hdr, 0x00, 0x00, 0x00) // RSV=0, FRAG=0
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			hdr = append(hdr, 0x01)
+			hdr = append(hdr, ip4...)
+		} else {
+			hdr = append(hdr, 0x04)
+			hdr = append(hdr, ip.To16()...)
+		}
+	} else {
+		if len(host) > 255 {
+			return nil, errors.New("UDP 目标域名过长")
+		}
+		hdr = append(hdr, 0x03, byte(len(host)))
+		hdr = append(hdr, host...)
+	}
+	var pb [2]byte
+	binary.BigEndian.PutUint16(pb[:], uint16(port))
+	hdr = append(hdr, pb[:]...)
+	return hdr, nil
+}
+
+// decodeSOCKS5UDPDatagram 解析 RFC 1928 SOCKS5 UDP 响应包，返回源地址与载荷
+func decodeSOCKS5UDPDatagram(pkt []byte) (string, []byte, error) {
+	if len(pkt) < 10 {
+		return "", nil, errors.New("SOCKS5 UDP 包过短")
+	}
+	if pkt[2] != 0x00 {
+		return "", nil, fmt.Errorf("不支持 SOCKS5 UDP 分片: frag=%d", pkt[2])
+	}
+	atyp := pkt[3]
+	off := 4
+	var host string
+	switch atyp {
+	case 0x01:
+		if len(pkt) < off+4+2 {
+			return "", nil, errors.New("IPv4 UDP 包不完整")
+		}
+		host = net.IP(pkt[off : off+4]).String()
+		off += 4
+	case 0x03:
+		if len(pkt) < off+1 {
+			return "", nil, errors.New("域名 UDP 包缺少长度")
+		}
+		dlen := int(pkt[off])
+		off++
+		if len(pkt) < off+dlen+2 {
+			return "", nil, errors.New("域名 UDP 包不完整")
+		}
+		host = string(pkt[off : off+dlen])
+		off += dlen
+	case 0x04:
+		if len(pkt) < off+16+2 {
+			return "", nil, errors.New("IPv6 UDP 包不完整")
+		}
+		host = net.IP(pkt[off : off+16]).String()
+		off += 16
+	default:
+		return "", nil, fmt.Errorf("不支持的 ATYP: %d", atyp)
+	}
+	port := binary.BigEndian.Uint16(pkt[off : off+2])
+	off += 2
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), pkt[off:], nil
+}
+
+// dialSOCKS5UDPAssociate 建立 SOCKS5 UDP ASSOCIATE 会话，返回 TCP 控制连接与绑定的 UDP 中继地址
+func dialSOCKS5UDPAssociate(ctx context.Context, rawUpstream string) (net.Conn, *net.UDPAddr, error) {
+	up, err := parseUpstreamProxyURL(rawUpstream)
+	if err != nil {
+		return nil, nil, err
+	}
+	if up.scheme != "socks5" {
+		return nil, nil, fmt.Errorf("上游协议 %s 不支持 UDP ASSOCIATE（仅 socks5 支持 UDP 转发）", up.scheme)
+	}
+	timeout := time.Duration(GetTuningConfig().DialTimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 6 * time.Second
+	}
+	ctrlConn, err := protectedDialer(timeout, nil).DialContext(ctx, "tcp", up.addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = ctrlConn.SetDeadline(time.Now().Add(8 * time.Second))
+	if up.username != "" {
+		if _, err := ctrlConn.Write([]byte{0x05, 0x02, 0x00, 0x02}); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+	} else {
+		if _, err := ctrlConn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+	}
+	resp := make([]byte, 2)
+	if _, err := io.ReadFull(ctrlConn, resp); err != nil || resp[0] != 0x05 {
+		_ = ctrlConn.Close()
+		return nil, nil, fmt.Errorf("SOCKS5 UDP 协商失败: %v", err)
+	}
+	if resp[1] == 0x02 {
+		auth := make([]byte, 0, 3+len(up.username)+len(up.password))
+		auth = append(auth, 0x01, byte(len(up.username)))
+		auth = append(auth, up.username...)
+		auth = append(auth, byte(len(up.password)))
+		auth = append(auth, up.password...)
+		if _, err := ctrlConn.Write(auth); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+		ar := make([]byte, 2)
+		if _, err := io.ReadFull(ctrlConn, ar); err != nil || ar[1] != 0x00 {
+			_ = ctrlConn.Close()
+			return nil, nil, errors.New("SOCKS5 UDP 鉴权失败")
+		}
+	} else if resp[1] != 0x00 {
+		_ = ctrlConn.Close()
+		return nil, nil, fmt.Errorf("SOCKS5 UDP 不支持的认证方式: %d", resp[1])
+	}
+
+	// CMD=0x03 (UDP ASSOCIATE), ATYP=0x01, 0.0.0.0:0
+	req := []byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}
+	if _, err := ctrlConn.Write(req); err != nil {
+		_ = ctrlConn.Close()
+		return nil, nil, err
+	}
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(ctrlConn, hdr); err != nil {
+		_ = ctrlConn.Close()
+		return nil, nil, err
+	}
+	if hdr[0] != 0x05 || hdr[1] != 0x00 {
+		_ = ctrlConn.Close()
+		return nil, nil, fmt.Errorf("SOCKS5 UDP ASSOCIATE 被拒绝: code=%d", hdr[1])
+	}
+	var bndHost string
+	switch hdr[3] {
+	case 0x01:
+		b := make([]byte, 4)
+		if _, err := io.ReadFull(ctrlConn, b); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+		bndHost = net.IP(b).String()
+	case 0x03:
+		lb := make([]byte, 1)
+		if _, err := io.ReadFull(ctrlConn, lb); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+		db := make([]byte, lb[0])
+		if _, err := io.ReadFull(ctrlConn, db); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+		bndHost = string(db)
+	case 0x04:
+		b := make([]byte, 16)
+		if _, err := io.ReadFull(ctrlConn, b); err != nil {
+			_ = ctrlConn.Close()
+			return nil, nil, err
+		}
+		bndHost = net.IP(b).String()
+	default:
+		_ = ctrlConn.Close()
+		return nil, nil, fmt.Errorf("SOCKS5 UDP 未知 BND.ATYP: %d", hdr[3])
+	}
+	pb := make([]byte, 2)
+	if _, err := io.ReadFull(ctrlConn, pb); err != nil {
+		_ = ctrlConn.Close()
+		return nil, nil, err
+	}
+	bndPort := int(binary.BigEndian.Uint16(pb))
+	_ = ctrlConn.SetDeadline(time.Time{})
+
+	// 许多服务端返回 0.0.0.0 或 ::，此时回退为代理服务器自身 Host
+	if ip := net.ParseIP(bndHost); ip != nil && ip.IsUnspecified() {
+		if h, _, hErr := net.SplitHostPort(up.addr); hErr == nil && h != "" {
+			bndHost = h
+		}
+	}
+	relayAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(bndHost, strconv.Itoa(bndPort)))
+	if err != nil {
+		_ = ctrlConn.Close()
+		return nil, nil, err
+	}
+	return ctrlConn, relayAddr, nil
+}
+
+func (p *PureProxyTunnel) bridgeUDPUpstream(local net.Conn, target string) {
+	defer local.Close()
+	resolvedTarget := ResolveFakeIPTarget(target)
+
+	ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+	ctrlConn, relayAddr, err := dialSOCKS5UDPAssociate(ctx, p.upstreamURL)
+	cancel()
+	if err != nil {
+		if GetTuningConfig().LogTunnelFailures {
+			Logf("[tunnel-err] [upstream-udp] %s -> %s 失败: %v", p.upstreamURL, resolvedTarget, err)
+		}
+		return
+	}
+	defer ctrlConn.Close()
+
+	udpConn, err := protectedDialer(6*time.Second, nil).DialContext(p.ctx, "udp", relayAddr.String())
+	if err != nil {
+		if GetTuningConfig().LogTunnelFailures {
+			Logf("[tunnel-err] [upstream-udp] 连接中继 %s 失败: %v", relayAddr, err)
+		}
+		return
+	}
+	defer udpConn.Close()
+
+	hdr, err := encodeSOCKS5UDPHeader(resolvedTarget)
+	if err != nil {
+		return
+	}
+
+	const idleTimeout = 45 * time.Second
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 2048)
+		for {
+			_ = local.SetReadDeadline(time.Now().Add(idleTimeout))
+			n, rErr := local.Read(buf)
+			if rErr != nil || n <= 0 {
+				return
+			}
+			pkt := make([]byte, len(hdr)+n)
+			copy(pkt, hdr)
+			copy(pkt[len(hdr):], buf[:n])
+			if _, wErr := udpConn.Write(pkt); wErr != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 4096)
+		for {
+			_ = udpConn.SetReadDeadline(time.Now().Add(idleTimeout))
+			n, rErr := udpConn.Read(buf)
+			if rErr != nil || n <= 0 {
+				return
+			}
+			_, payload, dErr := decodeSOCKS5UDPDatagram(buf[:n])
+			if dErr != nil || len(payload) == 0 {
+				continue
+			}
+			if _, wErr := local.Write(payload); wErr != nil {
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
