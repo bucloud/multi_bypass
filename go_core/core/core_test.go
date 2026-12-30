@@ -486,3 +486,17 @@ func TestIsDirectSplitDomain(t *testing.T) {
 		t.Fatal("expected google.com not to match direct split")
 	}
 }
+
+func TestLANDiscoveryBeaconParse(t *testing.T) {
+	raw := []byte(`{"magic":"multivpn-beacon-v1","host":"phone","ip":"","port":10809,"route_mode":"auto","auth_required":true,"ts_unix":1700000000}`)
+	b, ok := parseLANDiscoveryBeacon(raw, "192.168.1.23")
+	if !ok {
+		t.Fatal("expected valid beacon")
+	}
+	if b.IP != "192.168.1.23" || b.Port != 10809 || !b.AuthRequired || b.RouteMode != "auto" {
+		t.Fatalf("unexpected beacon: %+v", b)
+	}
+	if _, ok := parseLANDiscoveryBeacon([]byte(`{"magic":"other","port":10809}`), "192.168.1.23"); ok {
+		t.Fatal("expected invalid magic rejected")
+	}
+}

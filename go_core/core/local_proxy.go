@@ -169,7 +169,8 @@ type localProxyServer struct {
 	histMu  sync.Mutex
 	history []LocalProxyHistoryEntry
 
-	mdnsStop chan struct{}
+	mdnsStop   chan struct{}
+	beaconStop chan struct{}
 }
 
 var (
@@ -395,6 +396,9 @@ func StartLocalProxyWithConfig(cfg LocalProxyConfig) error {
 	if cfg.EnableMDNS && cfg.AllowLAN {
 		srv.mdnsStop = startMDNSResponder(cfg.MDNSHost)
 	}
+	if cfg.AllowLAN {
+		srv.beaconStop = startLANDiscoveryBeacon(cfg)
+	}
 	lpServer = srv
 	lpMu.Unlock()
 
@@ -440,6 +444,10 @@ func stopServerLocked(srv *localProxyServer) {
 	if srv.mdnsStop != nil {
 		close(srv.mdnsStop)
 		srv.mdnsStop = nil
+	}
+	if srv.beaconStop != nil {
+		close(srv.beaconStop)
+		srv.beaconStop = nil
 	}
 }
 
