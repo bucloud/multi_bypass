@@ -427,9 +427,9 @@ func TestSOCKS5UDPHeaderEncodeDecode(t *testing.T) {
 	}
 	payload := []byte("hello-udp")
 	for _, tgt := range targets {
-		hdr, err := encodeSOCKS5UDPHeader(tgt)
+		hdr, err := encodeSOCKS5UDPTargetHeader(tgt)
 		if err != nil {
-			t.Fatalf("encodeSOCKS5UDPHeader(%q) err=%v", tgt, err)
+			t.Fatalf("encodeSOCKS5UDPTargetHeader(%q) err=%v", tgt, err)
 		}
 		pkt := append(append([]byte(nil), hdr...), payload...)
 		gotTarget, gotPayload, err := decodeSOCKS5UDPDatagram(pkt)

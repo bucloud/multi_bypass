@@ -429,8 +429,8 @@ func StartUpstreamProxyTunnel(rawUpstream string, onRx func([]byte)) (*PureProxy
 	return pt, nil
 }
 
-// encodeSOCKS5UDPHeader 按 RFC 1928 编码 SOCKS5 UDP 数据报头: RSV(2) + FRAG(1) + ATYP(1) + DST.ADDR + DST.PORT(2)
-func encodeSOCKS5UDPHeader(target string) ([]byte, error) {
+// encodeSOCKS5UDPTargetHeader 按 RFC 1928 编码 SOCKS5 UDP 数据报头: RSV(2) + FRAG(1) + ATYP(1) + DST.ADDR + DST.PORT(2)
+func encodeSOCKS5UDPTargetHeader(target string) ([]byte, error) {
 	host, portStr, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, err
@@ -652,7 +652,7 @@ func (p *PureProxyTunnel) bridgeUDPUpstream(local net.Conn, target string) {
 	}
 	defer udpConn.Close()
 
-	hdr, err := encodeSOCKS5UDPHeader(resolvedTarget)
+	hdr, err := encodeSOCKS5UDPTargetHeader(resolvedTarget)
 	if err != nil {
 		return
 	}
