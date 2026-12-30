@@ -429,7 +429,7 @@ func StartUpstreamProxyTunnel(rawUpstream string, onRx func([]byte)) (*PureProxy
 	return pt, nil
 }
 
-// encodeSOCKS5UDPTargetHeader 按 RFC 1928 编码 SOCKS5 UDP 数据报头: RSV(2) + FRAG(1) + ATYP(1) + DST.ADDR + DST.PORT(2)
+// encodeSOCKS5UDPTargetHeader 按 RFC 1928 编码 SOCKS5 UDP 数据报头（IP 路径复用 local_proxy.go 的 encodeSOCKS5UDPHeader）
 func encodeSOCKS5UDPTargetHeader(target string) ([]byte, error) {
 	host, portStr, err := net.SplitHostPort(target)
 	if err != nil {
@@ -439,23 +439,15 @@ func encodeSOCKS5UDPTargetHeader(target string) ([]byte, error) {
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, fmt.Errorf("UDP 目标端口无效: %s", target)
 	}
-	hdr := make([]byte, 0, 32)
-	hdr = append(hdr, 0x00, 0x00, 0x00) // RSV=0, FRAG=0
 	if ip := net.ParseIP(host); ip != nil {
-		if ip4 := ip.To4(); ip4 != nil {
-			hdr = append(hdr, 0x01)
-			hdr = append(hdr, ip4...)
-		} else {
-			hdr = append(hdr, 0x04)
-			hdr = append(hdr, ip.To16()...)
-		}
-	} else {
-		if len(host) > 255 {
-			return nil, errors.New("UDP 目标域名过长")
-		}
-		hdr = append(hdr, 0x03, byte(len(host)))
-		hdr = append(hdr, host...)
+		return encodeSOCKS5UDPHeader(ip, uint16(port)), nil
 	}
+	if len(host) > 255 {
+		return nil, errors.New("UDP 目标域名过长")
+	}
+	hdr := make([]byte, 0, 7+len(host))
+	hdr = append(hdr, 0x00, 0x00, 0x00, 0x03, byte(len(host)))
+	hdr = append(hdr, host...)
 	var pb [2]byte
 	binary.BigEndian.PutUint16(pb[:], uint16(port))
 	hdr = append(hdr, pb[:]...)
